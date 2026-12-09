@@ -1,0 +1,5 @@
+{
+  "watch": ["server.js", "app.js", "seedSchemes.js", "config/", "models/"],
+  "ignore": [".mongodb-data/**", "tests/**"],
+  "ext": "js,json"
+}
