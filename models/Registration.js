@@ -22,6 +22,8 @@ const registrationSchema = new mongoose.Schema(
       index: true,
     },
     adminNotes: { type: String, trim: true, default: '' },
+    passwordHash: { type: String, default: '', select: false },
+    lastLoginAt: { type: Date, default: null },
   },
   { timestamps: true }
 );

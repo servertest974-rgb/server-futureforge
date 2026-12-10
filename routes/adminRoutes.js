@@ -6,6 +6,7 @@ const Registration = require('../models/Registration');
 const Scheme = require('../models/Scheme');
 const Newsletter = require('../models/Newsletter');
 const AdminUser = require('../models/AdminUser');
+const Volunteer = require('../models/Volunteer');
 const JobListing = require('../models/JobListing');
 const BlogPost = require('../models/BlogPost');
 const Initiative = require('../models/Initiative');
@@ -15,6 +16,7 @@ const SiteSetting = require('../models/SiteSetting');
 const UpdateBroadcast = require('../models/UpdateBroadcast');
 const { hashPassword, verifyPassword, signToken, requireAdmin } = require('../utils/adminAuth');
 const { ensureAdminSeedData } = require('../utils/adminSeed');
+const { validateVolunteerPayload } = require('../utils/volunteerValidation');
 
 const router = express.Router();
 
@@ -53,10 +55,11 @@ const classifyCategory = (item) => {
 const normalizeUnifiedRegistration = (doc, source) => ({
   _id: String(doc._id),
   source,
-  registrationId: doc.registrationId,
-  category: doc.category,
+  registrationId: doc.volunteerId || doc.registrationId,
+  category: doc.category || (source === 'volunteer' ? 'Volunteer Registration' : ''),
   fullName: doc.fullName,
   gender: doc.gender || '',
+  dateOfBirth: doc.dateOfBirth || null,
   mobile: doc.mobile || '',
   email: doc.email || '',
   state: doc.state || '',
@@ -64,6 +67,7 @@ const normalizeUnifiedRegistration = (doc, source) => ({
   cityBlock: doc.cityBlock || '',
   qualification: doc.qualification || '',
   areasOfInterest: Array.isArray(doc.areasOfInterest) ? doc.areasOfInterest : [],
+  assignedRole: doc.assignedRole || '',
   status: doc.status || 'Pending',
   adminNotes: doc.adminNotes || '',
   createdAt: doc.createdAt,
@@ -71,11 +75,13 @@ const normalizeUnifiedRegistration = (doc, source) => ({
 });
 
 const fetchCombinedRegistrations = async () => {
-  const [fullDocs, quickDocs] = await Promise.all([
+  const [fullDocs, quickDocs, volunteerDocs] = await Promise.all([
     Registration.find().sort({ createdAt: -1 }).lean(),
     QuickRegistration.find().sort({ createdAt: -1 }).lean(),
+    Volunteer.find().sort({ createdAt: -1 }).lean(),
   ]);
   return [
+    ...volunteerDocs.map((d) => normalizeUnifiedRegistration(d, 'volunteer')),
     ...fullDocs.map((d) => normalizeUnifiedRegistration(d, 'full')),
     ...quickDocs.map((d) => normalizeUnifiedRegistration(d, 'quick')),
   ].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
@@ -439,13 +445,34 @@ router.patch('/registrations/:source/:id', async (req, res, next) => {
     if (!mongoose.Types.ObjectId.isValid(id)) {
       return res.status(400).json({ success: false, message: 'Invalid registration ID.' });
     }
-    const Model = source === 'quick' ? QuickRegistration : source === 'full' ? Registration : null;
+    const Model =
+      source === 'quick'
+        ? QuickRegistration
+        : source === 'full'
+        ? Registration
+        : source === 'volunteer'
+        ? Volunteer
+        : null;
     if (!Model) {
       return res.status(400).json({ success: false, message: 'Invalid registration source.' });
     }
     const updates = {};
-    if (req.body.status) updates.status = String(req.body.status).trim();
+    if (req.body.status) {
+      const nextStatus = String(req.body.status).trim();
+      updates.status =
+        source === 'volunteer' && nextStatus === 'Approved'
+          ? 'Verified'
+          : source === 'volunteer' && nextStatus === 'Reviewed'
+          ? 'Pending'
+          : nextStatus;
+      if (source === 'volunteer' && (updates.status === 'Verified' || updates.status === 'Active')) {
+        updates.verifiedAt = new Date();
+      }
+    }
     if (req.body.adminNotes !== undefined) updates.adminNotes = String(req.body.adminNotes).trim();
+    if (source === 'volunteer' && req.body.assignedRole) {
+      updates.assignedRole = String(req.body.assignedRole).trim();
+    }
 
     const updated = await Model.findByIdAndUpdate(id, updates, { new: true, runValidators: true }).lean();
     if (!updated) {
@@ -464,7 +491,14 @@ router.delete('/registrations/:source/:id', async (req, res, next) => {
     if (!mongoose.Types.ObjectId.isValid(id)) {
       return res.status(400).json({ success: false, message: 'Invalid registration ID.' });
     }
-    const Model = source === 'quick' ? QuickRegistration : source === 'full' ? Registration : null;
+    const Model =
+      source === 'quick'
+        ? QuickRegistration
+        : source === 'full'
+        ? Registration
+        : source === 'volunteer'
+        ? Volunteer
+        : null;
     if (!Model) {
       return res.status(400).json({ success: false, message: 'Invalid registration source.' });
     }
@@ -473,6 +507,105 @@ router.delete('/registrations/:source/:id', async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Registration record not found.' });
     }
     res.json({ success: true, deletedId: id });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Dedicated Volunteer Management (Admin)
+router.get('/volunteers', async (req, res, next) => {
+  try {
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const state = String(req.query.state || '').trim();
+    const status = String(req.query.status || '').trim();
+    const filter = {};
+    if (state && state !== 'All') filter.state = state;
+    if (status && status !== 'All') filter.status = status;
+
+    let items = await Volunteer.find(filter).sort({ createdAt: -1 }).lean();
+    if (q) {
+      items = items.filter(
+        (v) =>
+          v.fullName.toLowerCase().includes(q) ||
+          v.volunteerId.toLowerCase().includes(q) ||
+          v.mobile.includes(q) ||
+          v.district.toLowerCase().includes(q) ||
+          v.cityBlock.toLowerCase().includes(q)
+      );
+    }
+    res.json({ success: true, count: items.length, items });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/volunteers', async (req, res, next) => {
+  try {
+    const check = validateVolunteerPayload(req.body, { requireTerms: false });
+    if (!check.valid) {
+      return res.status(400).json({ success: false, message: check.message });
+    }
+    const exists = await Volunteer.findOne({ mobile: check.value.mobile }).lean();
+    if (exists) {
+      return res.status(409).json({
+        success: false,
+        message: `Volunteer already registered with ID ${exists.volunteerId}.`,
+      });
+    }
+    const volunteerId = await Counter.getNextVolunteerId();
+    const item = await Volunteer.create({
+      ...check.value,
+      volunteerId,
+      registrationId: volunteerId,
+      status: req.body.status || 'Verified',
+      assignedRole: String(req.body.assignedRole || 'Field Volunteer').trim(),
+      assignedDistrict: String(req.body.assignedDistrict || check.value.district).trim(),
+      adminNotes: String(req.body.adminNotes || '').trim(),
+      verifiedAt: new Date(),
+    });
+    res.status(201).json({ success: true, item });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.patch('/volunteers/:id', async (req, res, next) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid volunteer ID.' });
+    }
+    const updates = {};
+    if (req.body.status) {
+      updates.status = String(req.body.status).trim();
+      if (updates.status === 'Verified' || updates.status === 'Active') {
+        updates.verifiedAt = new Date();
+      }
+    }
+    if (req.body.assignedRole !== undefined) updates.assignedRole = String(req.body.assignedRole).trim();
+    if (req.body.assignedDistrict !== undefined) updates.assignedDistrict = String(req.body.assignedDistrict).trim();
+    if (req.body.availability !== undefined) updates.availability = String(req.body.availability).trim();
+    if (req.body.adminNotes !== undefined) updates.adminNotes = String(req.body.adminNotes).trim();
+
+    const item = await Volunteer.findByIdAndUpdate(req.params.id, updates, {
+      new: true,
+      runValidators: true,
+    }).lean();
+    if (!item) return res.status(404).json({ success: false, message: 'Volunteer not found.' });
+    res.json({ success: true, item });
+  } catch (err) {
+    if (err.name === 'ValidationError') err.statusCode = 400;
+    next(err);
+  }
+});
+
+router.delete('/volunteers/:id', async (req, res, next) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid volunteer ID.' });
+    }
+    const deleted = await Volunteer.findByIdAndDelete(req.params.id).lean();
+    if (!deleted) return res.status(404).json({ success: false, message: 'Volunteer not found.' });
+    res.json({ success: true, deletedId: req.params.id });
   } catch (err) {
     next(err);
   }
@@ -649,7 +782,39 @@ router.get('/export', async (req, res, next) => {
     let headers = [];
     let rows = [];
 
-    if (type === 'newsletter') {
+    if (type === 'volunteers') {
+      headers = [
+        'Volunteer ID',
+        'Full Name',
+        'Gender',
+        'Mobile',
+        'Email',
+        'State',
+        'District',
+        'City / Block',
+        'Qualification',
+        'Areas of Interest',
+        'Assigned Role',
+        'Status',
+        'Created At',
+      ];
+      const volunteers = await Volunteer.find().sort({ createdAt: -1 }).lean();
+      rows = volunteers.map((v) => [
+        v.volunteerId,
+        v.fullName,
+        v.gender,
+        v.mobile,
+        v.email,
+        v.state,
+        v.district,
+        v.cityBlock,
+        v.qualification,
+        Array.isArray(v.areasOfInterest) ? v.areasOfInterest.join('; ') : '',
+        v.assignedRole,
+        v.status,
+        v.createdAt ? new Date(v.createdAt).toISOString() : '',
+      ]);
+    } else if (type === 'newsletter') {
       headers = ['Email', 'Status', 'Subscribed At'];
       const subs = await Newsletter.find().sort({ createdAt: -1 }).lean();
       rows = subs.map((s) => [s.email, s.status || 'Active', s.createdAt?.toISOString() || '']);

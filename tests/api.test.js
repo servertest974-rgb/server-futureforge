@@ -239,3 +239,227 @@ test('Admin login, overview stats, CRUD workflows, and CSV export work end-to-en
   const delJob = await reqJson(`/api/admin/jobs/${jobId}`, { method: 'DELETE', headers: authHeaders });
   assert.equal(delJob.status, 200);
 });
+
+test('Volunteer registration validates, deduplicates, supports lookup, and syncs with Admin APIs', async () => {
+  const missingFields = await reqJson('/api/volunteers', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      fullName: 'Vikram Patel',
+      gender: 'Male',
+      dateOfBirth: '1999-08-12',
+      mobile: '9876543210',
+      agreedToTerms: true,
+    }),
+  });
+  assert.equal(missingFields.status, 400);
+
+  const created = await reqJson('/api/volunteers', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      category: 'Volunteer Registration',
+      fullName: 'Vikram Patel',
+      gender: 'Male',
+      dateOfBirth: '1999-08-12',
+      mobile: '+91 9876543210',
+      email: 'vikram@example.in',
+      state: 'Madhya Pradesh',
+      district: 'Chhindwara',
+      cityBlock: 'Chourai',
+      qualification: 'Graduate',
+      areasOfInterest: ['Education', 'Volunteering'],
+      agreedToTerms: true,
+    }),
+  });
+  assert.equal(created.status, 201);
+  assert.match(created.data.volunteerId, /^FFF-VOL-\d{4}-\d{4}$/);
+  assert.equal(created.data.volunteer.status, 'Pending');
+
+  const duplicate = await reqJson('/api/volunteers', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      fullName: 'Vikram Patel',
+      gender: 'Male',
+      dateOfBirth: '1999-08-12',
+      mobile: '9876543210',
+      state: 'Madhya Pradesh',
+      district: 'Chhindwara',
+      cityBlock: 'Chourai',
+      areasOfInterest: ['Volunteering'],
+      agreedToTerms: true,
+    }),
+  });
+  assert.equal(duplicate.status, 409);
+  assert.equal(duplicate.data.code, 'ALREADY_REGISTERED');
+  assert.equal(duplicate.data.volunteerId, created.data.volunteerId);
+
+  const statsRes = await reqJson('/api/volunteers/stats');
+  assert.equal(statsRes.status, 200);
+  assert.equal(statsRes.data.stats.totalVolunteers, 1);
+
+  const badLookup = await reqJson(`/api/volunteers/lookup?volunteerId=${created.data.volunteerId}&mobile=9000000000`);
+  assert.equal(badLookup.status, 404);
+
+  const lookup = await reqJson(`/api/volunteers/lookup?volunteerId=${created.data.volunteerId}&mobile=9876543210`);
+  assert.equal(lookup.status, 200);
+  assert.equal(lookup.data.volunteer.fullName, 'Vikram Patel');
+
+  const badVolLogin = await reqJson('/api/volunteers/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mobile: '9876543210', dateOfBirth: '1990-01-01' }),
+  });
+  assert.equal(badVolLogin.status, 401);
+
+  const volLoginDob = await reqJson('/api/volunteers/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mobile: '9876543210', dateOfBirth: '1999-08-12' }),
+  });
+  assert.equal(volLoginDob.status, 200);
+  assert.equal(volLoginDob.data.volunteer.volunteerId, created.data.volunteerId);
+
+  const login = await reqJson('/api/admin/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: 'admin@futureforge.in',
+      password: process.env.ADMIN_PASSWORD || 'Admin@1234',
+    }),
+  });
+  const authHeaders = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${login.data.token}`,
+  };
+
+  const overview = await reqJson('/api/admin/overview', { headers: authHeaders });
+  assert.equal(overview.status, 200);
+  assert.equal(overview.data.stats.volunteers, 1);
+
+  const list = await reqJson('/api/admin/volunteers?state=Madhya+Pradesh', { headers: authHeaders });
+  assert.equal(list.status, 200);
+  assert.equal(list.data.items.length, 1);
+
+  const patch = await reqJson(`/api/admin/volunteers/${list.data.items[0]._id}`, {
+    method: 'PATCH',
+    headers: authHeaders,
+    body: JSON.stringify({ status: 'Active', assignedRole: 'Block Coordinator' }),
+  });
+  assert.equal(patch.status, 200);
+  assert.equal(patch.data.item.status, 'Active');
+  assert.equal(patch.data.item.assignedRole, 'Block Coordinator');
+
+  const volCsv = await fetch(`${baseUrl}/api/admin/export?type=volunteers`, { headers: authHeaders });
+  assert.equal(volCsv.status, 200);
+  const volCsvText = await volCsv.text();
+  assert.match(volCsvText, /FFF-VOL-/);
+  assert.match(volCsvText, /Vikram Patel/);
+});
+
+test('Unified portal /api/auth works across Volunteer, Registration, Quick, and Newsletter accounts', async () => {
+  const unauthMe = await reqJson('/api/auth/me');
+  assert.equal(unauthMe.status, 401);
+
+  // 1. Volunteer login returns JWT token & profile
+  const volAuth = await reqJson('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      category: 'Volunteer Registration',
+      authMethod: 'dob',
+      mobile: '9876543210',
+      dateOfBirth: '1999-08-12',
+    }),
+  });
+  assert.equal(volAuth.status, 200);
+  assert.ok(volAuth.data.token);
+  assert.equal(volAuth.data.user.fullName, 'Vikram Patel');
+
+  // Portal JWT must never unlock Admin endpoints
+  const adminReject = await reqJson('/api/admin/overview', {
+    headers: { Authorization: `Bearer ${volAuth.data.token}` },
+  });
+  assert.equal(adminReject.status, 401);
+
+  // Authenticated /api/auth/me returns user + live portalData
+  const meRes = await reqJson('/api/auth/me', {
+    headers: { Authorization: `Bearer ${volAuth.data.token}` },
+  });
+  assert.equal(meRes.status, 200);
+  assert.equal(meRes.data.user.volunteerId, volAuth.data.user.volunteerId);
+  assert.ok(Array.isArray(meRes.data.portalData.openJobs));
+  assert.ok(meRes.data.portalData.linkedApplications.length >= 1);
+
+  // Profile update + Set password + Password login
+  const profPatch = await reqJson('/api/auth/profile', {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${volAuth.data.token}`,
+    },
+    body: JSON.stringify({ cityBlock: 'Chourai Main', availability: 'Weekends' }),
+  });
+  assert.equal(profPatch.status, 200);
+  assert.equal(profPatch.data.user.cityBlock, 'Chourai Main');
+
+  const setPass = await reqJson('/api/auth/password', {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${volAuth.data.token}`,
+    },
+    body: JSON.stringify({ newPassword: 'MySecret99' }),
+  });
+  assert.equal(setPass.status, 200);
+  assert.equal(setPass.data.user.hasPassword, true);
+
+  const passLogin = await reqJson('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      category: 'Volunteer Registration',
+      authMethod: 'password',
+      mobile: '9876543210',
+      password: 'MySecret99',
+    }),
+  });
+  assert.equal(passLogin.status, 200);
+  assert.ok(passLogin.data.token);
+
+  // 2. Full Registration login (Student Asha Verma via DOB)
+  const studentLogin = await reqJson('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      category: 'Student Registration',
+      authMethod: 'dob',
+      mobile: '9834567210',
+      dateOfBirth: '2002-04-15',
+    }),
+  });
+  assert.equal(studentLogin.status, 200);
+  assert.equal(studentLogin.data.user.fullName, 'Asha Verma');
+
+  // 3. Newsletter subscriber login
+  const newsLogin = await reqJson('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      category: 'Newsletter Subscription',
+      email: 'citizen@example.in',
+    }),
+  });
+  assert.equal(newsLogin.status, 200);
+  assert.equal(newsLogin.data.user.email, 'citizen@example.in');
+
+  // 4. Forgot Registration ID lookup
+  const lookupId = await reqJson('/api/auth/lookup-id', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mobile: '9834567210', dateOfBirth: '2002-04-15' }),
+  });
+  assert.equal(lookupId.status, 200);
+  assert.ok(lookupId.data.matches.some((m) => m.fullName === 'Asha Verma'));
+});

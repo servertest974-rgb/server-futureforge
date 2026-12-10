@@ -13,6 +13,8 @@ const BlogPost = require('./models/BlogPost');
 const Initiative = require('./models/Initiative');
 const EventItem = require('./models/EventItem');
 const { ensureAdminSeedData } = require('./utils/adminSeed');
+const volunteerRoutes = require('./routes/volunteerRoutes');
+const authRoutes = require('./routes/authRoutes');
 const adminRoutes = require('./routes/adminRoutes');
 
 const app = express();
@@ -341,7 +343,13 @@ app.get('/api/events', async (req, res, next) => {
   }
 });
 
-// 7. Admin Dashboard Routes
+// 7. Dedicated Volunteer Registration API
+app.use('/api/volunteers', volunteerRoutes);
+
+// 8. Unified Citizen / Volunteer Portal Authentication API
+app.use('/api/auth', authRoutes);
+
+// 9. Admin Dashboard Routes
 app.use('/api/admin', adminRoutes);
 
 app.use((req, res) => {

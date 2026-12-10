@@ -13,6 +13,7 @@ const quickRegistrationSchema = new mongoose.Schema(
       index: true,
     },
     adminNotes: { type: String, trim: true, default: '' },
+    lastLoginAt: { type: Date, default: null },
   },
   { timestamps: true }
 );
