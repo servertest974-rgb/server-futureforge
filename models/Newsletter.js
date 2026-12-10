@@ -9,6 +9,11 @@ const newsletterSchema = new mongoose.Schema(
       lowercase: true,
       trim: true,
     },
+    status: {
+      type: String,
+      enum: ['Active', 'Unsubscribed'],
+      default: 'Active',
+    },
   },
   { timestamps: true }
 );

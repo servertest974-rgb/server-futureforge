@@ -15,6 +15,13 @@ const registrationSchema = new mongoose.Schema(
     qualification: { type: String, trim: true, default: '' },
     areasOfInterest: { type: [String], default: [] },
     agreedToTerms: { type: Boolean, required: true },
+    status: {
+      type: String,
+      enum: ['Pending', 'Reviewed', 'Approved', 'Rejected'],
+      default: 'Pending',
+      index: true,
+    },
+    adminNotes: { type: String, trim: true, default: '' },
   },
   { timestamps: true }
 );

@@ -8,6 +8,12 @@ const QuickRegistration = require('./models/QuickRegistration');
 const Registration = require('./models/Registration');
 const Scheme = require('./models/Scheme');
 const Newsletter = require('./models/Newsletter');
+const JobListing = require('./models/JobListing');
+const BlogPost = require('./models/BlogPost');
+const Initiative = require('./models/Initiative');
+const EventItem = require('./models/EventItem');
+const { ensureAdminSeedData } = require('./utils/adminSeed');
+const adminRoutes = require('./routes/adminRoutes');
 
 const app = express();
 
@@ -293,6 +299,50 @@ app.post('/api/newsletter', async (req, res, next) => {
     next(err);
   }
 });
+
+// 6. Public Read Feeds for Admin-Managed Content
+app.get('/api/jobs', async (req, res, next) => {
+  try {
+    await ensureAdminSeedData(mongoose.connection);
+    const jobs = await JobListing.find({ status: 'Open' }).sort({ createdAt: -1 }).lean();
+    res.json({ success: true, count: jobs.length, jobs });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/blog', async (req, res, next) => {
+  try {
+    await ensureAdminSeedData(mongoose.connection);
+    const posts = await BlogPost.find({ status: 'Published' }).sort({ publishedAt: -1, createdAt: -1 }).lean();
+    res.json({ success: true, count: posts.length, posts });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/initiatives', async (req, res, next) => {
+  try {
+    await ensureAdminSeedData(mongoose.connection);
+    const initiatives = await Initiative.find().sort({ createdAt: -1 }).lean();
+    res.json({ success: true, count: initiatives.length, initiatives });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/events', async (req, res, next) => {
+  try {
+    await ensureAdminSeedData(mongoose.connection);
+    const events = await EventItem.find().sort({ eventDate: 1 }).lean();
+    res.json({ success: true, count: events.length, events });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 7. Admin Dashboard Routes
+app.use('/api/admin', adminRoutes);
 
 app.use((req, res) => {
   res.status(404).json({ success: false, message: `Route not found: ${req.originalUrl}` });

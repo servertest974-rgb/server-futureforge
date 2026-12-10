@@ -1,0 +1,848 @@
+const express = require('express');
+const mongoose = require('mongoose');
+const Counter = require('../models/Counter');
+const QuickRegistration = require('../models/QuickRegistration');
+const Registration = require('../models/Registration');
+const Scheme = require('../models/Scheme');
+const Newsletter = require('../models/Newsletter');
+const AdminUser = require('../models/AdminUser');
+const JobListing = require('../models/JobListing');
+const BlogPost = require('../models/BlogPost');
+const Initiative = require('../models/Initiative');
+const EventItem = require('../models/EventItem');
+const MediaItem = require('../models/MediaItem');
+const SiteSetting = require('../models/SiteSetting');
+const UpdateBroadcast = require('../models/UpdateBroadcast');
+const { hashPassword, verifyPassword, signToken, requireAdmin } = require('../utils/adminAuth');
+const { ensureAdminSeedData } = require('../utils/adminSeed');
+
+const router = express.Router();
+
+const escapeRegex = (val) => String(val || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const sanitizeCsvCell = (val) => {
+  const raw = String(val ?? '').replace(/\r?\n/g, ' ');
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replace(/"/g, '""')}"`;
+};
+const slugify = (val) =>
+  String(val || 'post')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/(^-|-$)/g, '') || `post-${Date.now()}`;
+
+const classifyCategory = (item) => {
+  const cat = String(item.category || '').toLowerCase();
+  const gender = String(item.gender || '').toLowerCase();
+  return {
+    isStudent: cat.includes('student'),
+    isJobSeeker: cat.includes('job seeker'),
+    isEmployer: cat.includes('employer'),
+    isWoman: gender === 'female' || cat.includes('women'),
+    isVolunteer: cat.includes('volunteer'),
+    isMentor: cat.includes('mentor'),
+    isVillageRep: cat.includes('village') || cat.includes('rural'),
+    isMemberGroup:
+      cat.includes('member') ||
+      cat.includes('volunteer') ||
+      cat.includes('mentor') ||
+      cat.includes('village') ||
+      cat.includes('partner'),
+  };
+};
+
+const normalizeUnifiedRegistration = (doc, source) => ({
+  _id: String(doc._id),
+  source,
+  registrationId: doc.registrationId,
+  category: doc.category,
+  fullName: doc.fullName,
+  gender: doc.gender || '',
+  mobile: doc.mobile || '',
+  email: doc.email || '',
+  state: doc.state || '',
+  district: doc.district || '',
+  cityBlock: doc.cityBlock || '',
+  qualification: doc.qualification || '',
+  areasOfInterest: Array.isArray(doc.areasOfInterest) ? doc.areasOfInterest : [],
+  status: doc.status || 'Pending',
+  adminNotes: doc.adminNotes || '',
+  createdAt: doc.createdAt,
+  updatedAt: doc.updatedAt,
+});
+
+const fetchCombinedRegistrations = async () => {
+  const [fullDocs, quickDocs] = await Promise.all([
+    Registration.find().sort({ createdAt: -1 }).lean(),
+    QuickRegistration.find().sort({ createdAt: -1 }).lean(),
+  ]);
+  return [
+    ...fullDocs.map((d) => normalizeUnifiedRegistration(d, 'full')),
+    ...quickDocs.map((d) => normalizeUnifiedRegistration(d, 'quick')),
+  ].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+};
+
+const buildCrudRouter = (Model, { sort = { createdAt: -1 }, normalizeCreate, normalizeUpdate } = {}) => {
+  const sub = express.Router();
+
+  sub.get('/', async (req, res, next) => {
+    try {
+      const filter = {};
+      const q = String(req.query.q || '').trim();
+      const status = String(req.query.status || '').trim();
+      const category = String(req.query.category || '').trim();
+      if (status && status !== 'All') filter.status = status;
+      if (category && category !== 'All') filter.category = category;
+      if (q) {
+        const rx = { $regex: escapeRegex(q), $options: 'i' };
+        filter.$or = [{ titleEn: rx }, { titleHi: rx }, { title: rx }, { companyEn: rx }, { locationEn: rx }];
+      }
+      const items = await Model.find(filter).sort(sort).lean();
+      res.json({ success: true, count: items.length, items });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  sub.post('/', async (req, res, next) => {
+    try {
+      const payload = normalizeCreate ? await normalizeCreate(req.body) : req.body;
+      const item = await Model.create(payload);
+      res.status(201).json({ success: true, item });
+    } catch (err) {
+      if (err.name === 'ValidationError' || err.code === 11000) {
+        err.statusCode = 400;
+      }
+      next(err);
+    }
+  });
+
+  sub.patch('/:id', async (req, res, next) => {
+    try {
+      if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+        return res.status(400).json({ success: false, message: 'Invalid record identifier.' });
+      }
+      const rawBody = { ...req.body };
+      delete rawBody._id;
+      delete rawBody.__v;
+      delete rawBody.createdAt;
+      delete rawBody.updatedAt;
+      const updates = normalizeUpdate ? await normalizeUpdate(rawBody) : rawBody;
+      const item = await Model.findByIdAndUpdate(req.params.id, updates, {
+        new: true,
+        runValidators: true,
+      }).lean();
+      if (!item) {
+        return res.status(404).json({ success: false, message: 'Record not found.' });
+      }
+      res.json({ success: true, item });
+    } catch (err) {
+      if (err.name === 'ValidationError') {
+        err.statusCode = 400;
+      }
+      next(err);
+    }
+  });
+
+  sub.delete('/:id', async (req, res, next) => {
+    try {
+      if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+        return res.status(400).json({ success: false, message: 'Invalid record identifier.' });
+      }
+      const deleted = await Model.findByIdAndDelete(req.params.id).lean();
+      if (!deleted) {
+        return res.status(404).json({ success: false, message: 'Record not found.' });
+      }
+      res.json({ success: true, deletedId: req.params.id });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  return sub;
+};
+
+// Public Auth Routes
+router.post('/login', async (req, res, next) => {
+  try {
+    await ensureAdminSeedData(mongoose.connection);
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const password = String(req.body.password || '');
+
+    if (!email || !password) {
+      return res.status(400).json({ success: false, message: 'Email and password are required.' });
+    }
+
+    const user = await AdminUser.findOne({ email });
+    if (!user || !verifyPassword(password, user.passwordHash)) {
+      return res.status(401).json({ success: false, message: 'Invalid email or password.' });
+    }
+    if (user.status !== 'Active') {
+      return res.status(403).json({ success: false, message: 'This admin account is inactive.' });
+    }
+
+    user.lastLoginAt = new Date();
+    await user.save();
+
+    const token = signToken({ sub: String(user._id), role: user.role, email: user.email });
+    res.json({
+      success: true,
+      token,
+      user: {
+        id: String(user._id),
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        avatar: user.avatar,
+        lastLoginAt: user.lastLoginAt,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// All routes below require authenticated Admin session
+router.use(requireAdmin());
+
+router.get('/me', (req, res) => {
+  res.json({ success: true, user: req.admin });
+});
+
+router.patch('/profile', async (req, res, next) => {
+  try {
+    const user = await AdminUser.findById(req.admin._id);
+    if (!user) return res.status(404).json({ success: false, message: 'Admin profile not found.' });
+
+    if (req.body.name) user.name = String(req.body.name).trim().slice(0, 100);
+    if (req.body.avatar) user.avatar = String(req.body.avatar).trim();
+
+    if (req.body.newPassword) {
+      if (!verifyPassword(String(req.body.currentPassword || ''), user.passwordHash)) {
+        return res.status(400).json({ success: false, message: 'Current password is incorrect.' });
+      }
+      if (String(req.body.newPassword).length < 6) {
+        return res.status(400).json({ success: false, message: 'New password must be at least 6 characters.' });
+      }
+      user.passwordHash = hashPassword(String(req.body.newPassword));
+    }
+
+    await user.save();
+    res.json({
+      success: true,
+      user: {
+        _id: user._id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        avatar: user.avatar,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Dashboard Overview KPIs, 30-Day Trends & Category Breakdown
+router.get('/overview', async (req, res, next) => {
+  try {
+    await ensureAdminSeedData(mongoose.connection);
+
+    const [registrations, openJobs, publishedBlogs, activeInitiatives, upcomingEvents, newsletterCount, adminUsersCount] =
+      await Promise.all([
+        fetchCombinedRegistrations(),
+        JobListing.countDocuments({ status: 'Open' }),
+        BlogPost.countDocuments({ status: 'Published' }),
+        Initiative.countDocuments({ status: 'Active' }),
+        EventItem.countDocuments({ status: 'Upcoming' }),
+        Newsletter.countDocuments(),
+        AdminUser.countDocuments({ status: 'Active' }),
+      ]);
+
+    const stats = {
+      totalRegistrations: registrations.length,
+      students: 0,
+      jobSeekers: 0,
+      employers: 0,
+      womenRegistered: 0,
+      volunteers: 0,
+      mentors: 0,
+      villageReps: 0,
+    };
+
+    const breakdownCounts = {
+      students: 0,
+      jobSeekers: 0,
+      women: 0,
+      volunteers: 0,
+      others: 0,
+    };
+
+    for (const item of registrations) {
+      const c = classifyCategory(item);
+      if (c.isStudent) stats.students += 1;
+      if (c.isJobSeeker) stats.jobSeekers += 1;
+      if (c.isEmployer) stats.employers += 1;
+      if (c.isWoman) stats.womenRegistered += 1;
+      if (c.isVolunteer) stats.volunteers += 1;
+      if (c.isMentor) stats.mentors += 1;
+      if (c.isVillageRep) stats.villageReps += 1;
+
+      if (c.isStudent) breakdownCounts.students += 1;
+      else if (c.isJobSeeker) breakdownCounts.jobSeekers += 1;
+      else if (c.isWoman) breakdownCounts.women += 1;
+      else if (c.isVolunteer) breakdownCounts.volunteers += 1;
+      else breakdownCounts.others += 1;
+    }
+
+    // Build 30-day trend window ending today
+    const now = new Date();
+    const todayUtc = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    const dayMap = new Map();
+    const days = [];
+
+    for (let offset = 29; offset >= 0; offset -= 1) {
+      const d = new Date(todayUtc.getTime() - offset * 86400000);
+      const iso = d.toISOString().slice(0, 10);
+      const label = d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', timeZone: 'UTC' });
+      const point = { date: iso, label, dailyCount: 0, cumulativeCount: 0 };
+      days.push(point);
+      dayMap.set(iso, point);
+    }
+
+    const windowStart = new Date(todayUtc.getTime() - 29 * 86400000);
+    let baseline = 0;
+    for (const item of registrations) {
+      const created = item.createdAt ? new Date(item.createdAt) : null;
+      if (!created || Number.isNaN(created.getTime())) continue;
+      if (created < windowStart) {
+        baseline += 1;
+      } else {
+        const key = created.toISOString().slice(0, 10);
+        const bucket = dayMap.get(key);
+        if (bucket) bucket.dailyCount += 1;
+      }
+    }
+
+    let running = baseline;
+    for (const day of days) {
+      running += day.dailyCount;
+      day.cumulativeCount = running;
+    }
+
+    const total = stats.totalRegistrations || 0;
+    const pct = (count) => (total > 0 ? Number(((count / total) * 100).toFixed(1)) : 0);
+
+    const categoryBreakdown = [
+      { key: 'students', label: 'Students', labelHi: 'विद्यार्थी', count: breakdownCounts.students, percentage: pct(breakdownCounts.students), color: '#2563EB' },
+      { key: 'jobSeekers', label: 'Job Seekers', labelHi: 'रोजगार इच्छुक', count: breakdownCounts.jobSeekers, percentage: pct(breakdownCounts.jobSeekers), color: '#F26522' },
+      { key: 'women', label: 'Women', labelHi: 'महिलाएँ', count: breakdownCounts.women, percentage: pct(breakdownCounts.women), color: '#EC4899' },
+      { key: 'volunteers', label: 'Volunteers', labelHi: 'स्वयंसेवक', count: breakdownCounts.volunteers, percentage: pct(breakdownCounts.volunteers), color: '#0B2C52' },
+      { key: 'others', label: 'Others', labelHi: 'अन्य', count: breakdownCounts.others, percentage: pct(breakdownCounts.others), color: '#16A34A' },
+    ];
+
+    res.json({
+      success: true,
+      lastUpdated: new Date().toISOString(),
+      stats,
+      counts: {
+        openJobs,
+        publishedBlogs,
+        activeInitiatives,
+        upcomingEvents,
+        newsletterSubscribers: newsletterCount,
+        adminUsers: adminUsersCount,
+      },
+      trends30Days: days,
+      categoryBreakdown,
+      recentRegistrations: registrations.slice(0, 8),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Registrations & Members Directory
+router.get('/registrations', async (req, res, next) => {
+  try {
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const category = String(req.query.category || '').trim();
+    const status = String(req.query.status || '').trim();
+    const source = String(req.query.source || 'all').trim();
+    const group = String(req.query.group || 'all').trim();
+
+    let items = await fetchCombinedRegistrations();
+
+    if (source === 'full' || source === 'quick') {
+      items = items.filter((item) => item.source === source);
+    }
+    if (group === 'members') {
+      items = items.filter((item) => classifyCategory(item).isMemberGroup);
+    }
+    if (category && category !== 'All') {
+      items = items.filter((item) => item.category.toLowerCase().includes(category.toLowerCase()));
+    }
+    if (status && status !== 'All') {
+      items = items.filter((item) => item.status === status);
+    }
+    if (q) {
+      items = items.filter(
+        (item) =>
+          item.fullName.toLowerCase().includes(q) ||
+          item.registrationId.toLowerCase().includes(q) ||
+          item.mobile.toLowerCase().includes(q) ||
+          item.email.toLowerCase().includes(q) ||
+          item.category.toLowerCase().includes(q) ||
+          item.district.toLowerCase().includes(q)
+      );
+    }
+
+    res.json({ success: true, count: items.length, items });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/registrations', async (req, res, next) => {
+  try {
+    const fullName = String(req.body.fullName || '').trim();
+    const category = String(req.body.category || 'Member Registration').trim();
+    const mobile = String(req.body.mobile || '').trim();
+    if (!fullName || !mobile) {
+      return res.status(400).json({ success: false, message: 'Full name and mobile are required.' });
+    }
+    const registrationId = await Counter.getNextRegistrationId();
+    const created = await Registration.create({
+      registrationId,
+      category,
+      fullName,
+      gender: String(req.body.gender || '').trim(),
+      mobile,
+      email: String(req.body.email || '').trim().toLowerCase(),
+      state: String(req.body.state || '').trim(),
+      district: String(req.body.district || '').trim(),
+      cityBlock: String(req.body.cityBlock || '').trim(),
+      qualification: String(req.body.qualification || '').trim(),
+      areasOfInterest: Array.isArray(req.body.areasOfInterest) ? req.body.areasOfInterest : [],
+      agreedToTerms: true,
+      status: req.body.status || 'Approved',
+      adminNotes: String(req.body.adminNotes || '').trim(),
+    });
+    res.status(201).json({ success: true, item: normalizeUnifiedRegistration(created.toObject(), 'full') });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.patch('/registrations/:source/:id', async (req, res, next) => {
+  try {
+    const { source, id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid registration ID.' });
+    }
+    const Model = source === 'quick' ? QuickRegistration : source === 'full' ? Registration : null;
+    if (!Model) {
+      return res.status(400).json({ success: false, message: 'Invalid registration source.' });
+    }
+    const updates = {};
+    if (req.body.status) updates.status = String(req.body.status).trim();
+    if (req.body.adminNotes !== undefined) updates.adminNotes = String(req.body.adminNotes).trim();
+
+    const updated = await Model.findByIdAndUpdate(id, updates, { new: true, runValidators: true }).lean();
+    if (!updated) {
+      return res.status(404).json({ success: false, message: 'Registration record not found.' });
+    }
+    res.json({ success: true, item: normalizeUnifiedRegistration(updated, source) });
+  } catch (err) {
+    if (err.name === 'ValidationError') err.statusCode = 400;
+    next(err);
+  }
+});
+
+router.delete('/registrations/:source/:id', async (req, res, next) => {
+  try {
+    const { source, id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid registration ID.' });
+    }
+    const Model = source === 'quick' ? QuickRegistration : source === 'full' ? Registration : null;
+    if (!Model) {
+      return res.status(400).json({ success: false, message: 'Invalid registration source.' });
+    }
+    const deleted = await Model.findByIdAndDelete(id).lean();
+    if (!deleted) {
+      return res.status(404).json({ success: false, message: 'Registration record not found.' });
+    }
+    res.json({ success: true, deletedId: id });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// CRUD Modules matching Admin Sidebar Tabs
+router.use(
+  '/jobs',
+  buildCrudRouter(JobListing, {
+    normalizeCreate: (body) => ({
+      titleEn: String(body.titleEn || '').trim(),
+      titleHi: String(body.titleHi || '').trim(),
+      companyEn: String(body.companyEn || '').trim(),
+      companyHi: String(body.companyHi || '').trim(),
+      category: String(body.category || 'IT / Software').trim(),
+      location: String(body.location || '').trim(),
+      locationHi: String(body.locationHi || '').trim(),
+      jobType: String(body.jobType || 'Full Time').trim(),
+      qualification: String(body.qualification || '12th Pass / Graduate').trim(),
+      experience: String(body.experience || '0 - 2 Years').trim(),
+      salaryEn: String(body.salaryEn || 'Negotiable').trim(),
+      badge: String(body.badge || 'New').trim(),
+      descriptionEn: String(body.descriptionEn || '').trim(),
+      descriptionHi: String(body.descriptionHi || '').trim(),
+      status: body.status || 'Open',
+    }),
+  })
+);
+
+router.use(
+  '/blog',
+  buildCrudRouter(BlogPost, {
+    sort: { publishedAt: -1, createdAt: -1 },
+    normalizeCreate: (body) => {
+      const titleEn = String(body.titleEn || '').trim();
+      const baseSlug = slugify(body.slug || titleEn);
+      return {
+        titleEn,
+        titleHi: String(body.titleHi || '').trim(),
+        slug: `${baseSlug}-${Math.random().toString(36).slice(2, 6)}`,
+        category: String(body.category || 'Education').trim(),
+        author: String(body.author || 'Future Forge Editorial Team').trim(),
+        excerptEn: String(body.excerptEn || '').trim(),
+        excerptHi: String(body.excerptHi || '').trim(),
+        contentEn: String(body.contentEn || '').trim(),
+        contentHi: String(body.contentHi || '').trim(),
+        coverImage: String(body.coverImage || '/assets/blog-1.jpg').trim(),
+        status: body.status || 'Published',
+        publishedAt: body.status === 'Published' ? new Date() : null,
+      };
+    },
+  })
+);
+
+router.use('/initiatives', buildCrudRouter(Initiative));
+router.use('/schemes', buildCrudRouter(Scheme));
+router.use('/events', buildCrudRouter(EventItem, { sort: { eventDate: 1, createdAt: -1 } }));
+router.use('/media', buildCrudRouter(MediaItem));
+
+// Updates / Newsletter Broadcasts
+router.get('/updates', async (req, res, next) => {
+  try {
+    const [broadcasts, subscribers] = await Promise.all([
+      UpdateBroadcast.find().sort({ createdAt: -1 }).limit(50).lean(),
+      Newsletter.find().sort({ createdAt: -1 }).lean(),
+    ]);
+    res.json({ success: true, broadcasts, subscribers });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/updates', async (req, res, next) => {
+  try {
+    const subjectEn = String(req.body.subjectEn || '').trim();
+    const messageEn = String(req.body.messageEn || '').trim();
+    const audience = req.body.audience || 'All Subscribers';
+    if (!subjectEn || !messageEn) {
+      return res.status(400).json({ success: false, message: 'Subject and message are required.' });
+    }
+
+    let recipientCount = 0;
+    if (audience === 'All Subscribers') {
+      recipientCount = await Newsletter.countDocuments({ status: { $ne: 'Unsubscribed' } });
+    } else if (audience === 'Job Seekers') {
+      recipientCount = await Registration.countDocuments({ category: /Job Seeker/i });
+    } else if (audience === 'Volunteers') {
+      recipientCount = await Registration.countDocuments({ category: /Volunteer/i });
+    } else {
+      recipientCount = await Registration.countDocuments();
+    }
+
+    const broadcast = await UpdateBroadcast.create({
+      subjectEn,
+      subjectHi: String(req.body.subjectHi || '').trim(),
+      messageEn,
+      messageHi: String(req.body.messageHi || '').trim(),
+      audience,
+      recipientCount,
+      sentBy: req.admin.name,
+      status: 'Sent',
+    });
+
+    res.status(201).json({ success: true, item: broadcast });
+  } catch (err) {
+    if (err.name === 'ValidationError') err.statusCode = 400;
+    next(err);
+  }
+});
+
+router.delete('/newsletter/:id', async (req, res, next) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid subscriber ID.' });
+    }
+    const deleted = await Newsletter.findByIdAndDelete(req.params.id).lean();
+    if (!deleted) return res.status(404).json({ success: false, message: 'Subscriber not found.' });
+    res.json({ success: true, deletedId: req.params.id });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Reports & CSV Export
+router.get('/reports', async (req, res, next) => {
+  try {
+    const [registrations, jobsCount, blogsCount, eventsCount, subscribersCount, broadcasts] = await Promise.all([
+      fetchCombinedRegistrations(),
+      JobListing.countDocuments(),
+      BlogPost.countDocuments(),
+      EventItem.countDocuments(),
+      Newsletter.countDocuments(),
+      UpdateBroadcast.find().sort({ createdAt: -1 }).limit(10).lean(),
+    ]);
+
+    const byCategory = {};
+    const byState = {};
+    const byStatus = {};
+
+    for (const item of registrations) {
+      byCategory[item.category] = (byCategory[item.category] || 0) + 1;
+      const stateKey = item.state || 'Unspecified';
+      byState[stateKey] = (byState[stateKey] || 0) + 1;
+      byStatus[item.status] = (byStatus[item.status] || 0) + 1;
+    }
+
+    const toSortedList = (map) =>
+      Object.entries(map)
+        .map(([name, count]) => ({ name, count }))
+        .sort((a, b) => b.count - a.count);
+
+    res.json({
+      success: true,
+      totals: {
+        registrations: registrations.length,
+        jobs: jobsCount,
+        blogs: blogsCount,
+        events: eventsCount,
+        subscribers: subscribersCount,
+      },
+      byCategory: toSortedList(byCategory),
+      byState: toSortedList(byState),
+      byStatus: toSortedList(byStatus),
+      recentBroadcasts: broadcasts,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/export', async (req, res, next) => {
+  try {
+    const type = String(req.query.type || 'registrations').toLowerCase();
+    let headers = [];
+    let rows = [];
+
+    if (type === 'newsletter') {
+      headers = ['Email', 'Status', 'Subscribed At'];
+      const subs = await Newsletter.find().sort({ createdAt: -1 }).lean();
+      rows = subs.map((s) => [s.email, s.status || 'Active', s.createdAt?.toISOString() || '']);
+    } else if (type === 'jobs') {
+      headers = ['Title', 'Company', 'Category', 'Location', 'Salary', 'Status', 'Created At'];
+      const jobs = await JobListing.find().sort({ createdAt: -1 }).lean();
+      rows = jobs.map((j) => [j.titleEn, j.companyEn, j.category, j.location, j.salaryEn, j.status, j.createdAt?.toISOString() || '']);
+    } else if (type === 'events') {
+      headers = ['Title', 'Category', 'Location', 'Event Date', 'Expected Attendees', 'Status'];
+      const events = await EventItem.find().sort({ eventDate: -1 }).lean();
+      rows = events.map((e) => [
+        e.titleEn,
+        e.category,
+        e.locationEn,
+        e.eventDate?.toISOString() || '',
+        e.attendeesExpected,
+        e.status,
+      ]);
+    } else {
+      headers = ['Registration ID', 'Source', 'Category', 'Full Name', 'Mobile', 'Email', 'State', 'District', 'Status', 'Created At'];
+      const regs = await fetchCombinedRegistrations();
+      const filtered = type === 'quick' ? regs.filter((r) => r.source === 'quick') : regs;
+      rows = filtered.map((r) => [
+        r.registrationId,
+        r.source,
+        r.category,
+        r.fullName,
+        r.mobile,
+        r.email,
+        r.state,
+        r.district,
+        r.status,
+        r.createdAt ? new Date(r.createdAt).toISOString() : '',
+      ]);
+    }
+
+    const csvContent = [headers, ...rows].map((row) => row.map(sanitizeCsvCell).join(',')).join('\r\n');
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="future-forge-${type}.csv"`);
+    res.send(csvContent);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Admin Users & Roles (Super Admin writes)
+router.get('/users', async (req, res, next) => {
+  try {
+    const users = await AdminUser.find().select('-passwordHash').sort({ createdAt: -1 }).lean();
+    res.json({ success: true, count: users.length, items: users });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/users', requireAdmin(['Super Admin']), async (req, res, next) => {
+  try {
+    const name = String(req.body.name || '').trim();
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const password = String(req.body.password || '');
+    const role = req.body.role || 'Coordinator';
+
+    if (!name || !email || password.length < 6) {
+      return res.status(400).json({
+        success: false,
+        message: 'Name, valid email, and password (min 6 chars) are required.',
+      });
+    }
+
+    const exists = await AdminUser.findOne({ email }).lean();
+    if (exists) {
+      return res.status(409).json({ success: false, message: 'An admin user with this email already exists.' });
+    }
+
+    const user = await AdminUser.create({
+      name,
+      email,
+      passwordHash: hashPassword(password),
+      role,
+      status: req.body.status || 'Active',
+    });
+
+    res.status(201).json({
+      success: true,
+      item: {
+        _id: user._id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        status: user.status,
+        createdAt: user.createdAt,
+      },
+    });
+  } catch (err) {
+    if (err.name === 'ValidationError') err.statusCode = 400;
+    next(err);
+  }
+});
+
+router.patch('/users/:id', requireAdmin(['Super Admin']), async (req, res, next) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid user ID.' });
+    }
+    const target = await AdminUser.findById(req.params.id);
+    if (!target) return res.status(404).json({ success: false, message: 'Admin user not found.' });
+
+    if (String(target._id) === String(req.admin._id) && req.body.status === 'Inactive') {
+      return res.status(400).json({ success: false, message: 'You cannot deactivate your own active session.' });
+    }
+
+    if (req.body.name) target.name = String(req.body.name).trim();
+    if (req.body.role) target.role = req.body.role;
+    if (req.body.status) target.status = req.body.status;
+    if (req.body.password && String(req.body.password).length >= 6) {
+      target.passwordHash = hashPassword(String(req.body.password));
+    }
+
+    await target.save();
+    res.json({
+      success: true,
+      item: {
+        _id: target._id,
+        name: target.name,
+        email: target.email,
+        role: target.role,
+        status: target.status,
+        lastLoginAt: target.lastLoginAt,
+      },
+    });
+  } catch (err) {
+    if (err.name === 'ValidationError') err.statusCode = 400;
+    next(err);
+  }
+});
+
+router.delete('/users/:id', requireAdmin(['Super Admin']), async (req, res, next) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid user ID.' });
+    }
+    if (String(req.params.id) === String(req.admin._id)) {
+      return res.status(400).json({ success: false, message: 'You cannot delete your own active account.' });
+    }
+    const deleted = await AdminUser.findByIdAndDelete(req.params.id).lean();
+    if (!deleted) return res.status(404).json({ success: false, message: 'Admin user not found.' });
+    res.json({ success: true, deletedId: req.params.id });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Site Settings
+router.get('/settings', async (req, res, next) => {
+  try {
+    await ensureAdminSeedData(mongoose.connection);
+    const settings = await SiteSetting.findOne({ key: 'global' }).lean();
+    res.json({ success: true, settings });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.patch('/settings', async (req, res, next) => {
+  try {
+    const allowedFields = [
+      'organizationNameEn',
+      'organizationNameHi',
+      'contactEmail',
+      'contactPhone',
+      'addressEn',
+      'addressHi',
+      'officeHours',
+      'registrationsOpen',
+      'maintenanceMode',
+      'heroAnnouncementEn',
+      'heroAnnouncementHi',
+    ];
+    const updates = { updatedBy: req.admin.name };
+    for (const field of allowedFields) {
+      if (req.body[field] !== undefined) {
+        updates[field] = req.body[field];
+      }
+    }
+    const settings = await SiteSetting.findOneAndUpdate(
+      { key: 'global' },
+      { $set: updates },
+      { new: true, upsert: true }
+    ).lean();
+    res.json({ success: true, settings });
+  } catch (err) {
+    next(err);
+  }
+});
+
+module.exports = router;
