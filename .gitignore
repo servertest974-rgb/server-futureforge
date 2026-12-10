@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+
+# Environment variables & secrets (keep template only)
+.env
+.env.*
+!.env.example
+
+# Embedded local MongoDB runtime storage & uploads
+.mongodb-data/
+uploads/*
+!uploads/.gitkeep
+
+# Vercel deployment folder
+.vercel/
+
+# Logs & test artifacts
+*.log
+npm-debug.log*
+coverage/
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

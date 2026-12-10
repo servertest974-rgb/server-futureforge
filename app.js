@@ -1,6 +1,8 @@
 const express = require('express');
 const cors = require('cors');
 const mongoose = require('mongoose');
+const connectDB = require('./config/db');
+const { seedSchemes } = require('./seedSchemes');
 const Counter = require('./models/Counter');
 const QuickRegistration = require('./models/QuickRegistration');
 const Registration = require('./models/Registration');
@@ -49,14 +51,70 @@ const REGISTRATION_INTERESTS = [
   'Other',
 ];
 
+let connectedByApp = false;
+let schemesChecked = false;
+
+const ensureServerlessDb = async ({ seedIfEmpty = false } = {}) => {
+  if (mongoose.connection.readyState !== 1) {
+    connectedByApp = true;
+    await connectDB();
+  }
+  if (seedIfEmpty && connectedByApp && !schemesChecked && mongoose.connection.readyState === 1) {
+    schemesChecked = true;
+    const schemeCount = await Scheme.countDocuments();
+    if (schemeCount === 0) {
+      await seedSchemes({ skipConnect: true, closeAfter: false });
+    }
+  }
+};
+
+const tryEnsureDbForStatus = async () => {
+  if (mongoose.connection.readyState === 1 || !process.env.MONGODB_URI) {
+    return;
+  }
+  try {
+    await ensureServerlessDb({ seedIfEmpty: false });
+  } catch (err) {
+    console.error('Status DB connection check failed:', err.message);
+  }
+};
+
+// 0. Root & API Entry (prevents 404 on bare deployment URL)
+app.get(['/', '/api'], async (req, res) => {
+  await tryEnsureDbForStatus();
+  res.json({
+    success: true,
+    service: 'Future Forge API',
+    status: 'running',
+    database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
+    health: '/api/health',
+    timestamp: new Date().toISOString(),
+  });
+});
+
 // 1. Health Check
-app.get('/api/health', (req, res) => {
+app.get('/api/health', async (req, res) => {
+  await tryEnsureDbForStatus();
   res.json({
     success: true,
     service: 'Future Forge API',
     database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
     timestamp: new Date().toISOString(),
   });
+});
+
+// Ensure MongoDB connection and initial schemes on serverless cold starts
+app.use('/api', async (req, res, next) => {
+  try {
+    await ensureServerlessDb({ seedIfEmpty: req.path.startsWith('/schemes') });
+    return next();
+  } catch (err) {
+    console.error('Database connection error:', err.message);
+    return res.status(503).json({
+      success: false,
+      message: 'Database connection unavailable',
+    });
+  }
 });
 
 // 2. Quick Registration Endpoint
