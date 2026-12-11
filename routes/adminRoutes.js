@@ -7,6 +7,7 @@ const Scheme = require('../models/Scheme');
 const Newsletter = require('../models/Newsletter');
 const AdminUser = require('../models/AdminUser');
 const Volunteer = require('../models/Volunteer');
+const FamilySurvey = require('../models/FamilySurvey');
 const JobListing = require('../models/JobListing');
 const BlogPost = require('../models/BlogPost');
 const Initiative = require('../models/Initiative');
@@ -17,6 +18,8 @@ const UpdateBroadcast = require('../models/UpdateBroadcast');
 const { hashPassword, verifyPassword, signToken, requireAdmin } = require('../utils/adminAuth');
 const { ensureAdminSeedData } = require('../utils/adminSeed');
 const { validateVolunteerPayload } = require('../utils/volunteerValidation');
+const { buildSurveyWorkbookBuffer } = require('../utils/surveyWorkbook');
+const { computeSurveyStats } = require('./surveyRoutes');
 
 const router = express.Router();
 
@@ -753,6 +756,68 @@ router.delete('/volunteers/:id', async (req, res, next) => {
   }
 });
 
+// Admin Consolidated Family Surveys Directory & .xlsx Download
+router.get('/surveys', async (req, res, next) => {
+  try {
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const village = String(req.query.village || '').trim();
+    const volunteerId = String(req.query.volunteerId || '').trim().toUpperCase();
+
+    const allSurveys = await FamilySurvey.find().sort({ createdAt: -1 }).lean();
+    const villages = [...new Set(allSurveys.map((s) => s.villageName).filter(Boolean))];
+    let items = allSurveys;
+    if (village && village !== 'All') {
+      items = items.filter((s) => s.villageName === village);
+    }
+    if (volunteerId && volunteerId !== 'ALL') {
+      items = items.filter((s) => String(s.volunteerId || '').toUpperCase() === volunteerId);
+    }
+    if (q) {
+      items = items.filter(
+        (s) =>
+          s.headName.toLowerCase().includes(q) ||
+          s.headPhone.includes(q) ||
+          s.villageName.toLowerCase().includes(q) ||
+          s.volunteerName.toLowerCase().includes(q) ||
+          s.volunteerId.toLowerCase().includes(q)
+      );
+    }
+    res.json({
+      success: true,
+      count: items.length,
+      stats: computeSurveyStats(allSurveys),
+      villages,
+      items,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/surveys/export', async (req, res, next) => {
+  try {
+    const village = String(req.query.village || '').trim();
+    const filter = {};
+    if (village && village !== 'All') filter.villageName = village;
+
+    const items = await FamilySurvey.find(filter).sort({ createdAt: 1 }).lean();
+    const buffer = await buildSurveyWorkbookBuffer(items, {
+      volunteerName: 'All Approved Volunteers (Admin Consolidated)',
+      volunteerId: 'ADMIN',
+      title: village && village !== 'All' ? `Consolidated Survey - ${village}` : 'Consolidated Gram Parivar Survey',
+    });
+
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader('Content-Disposition', 'attachment; filename="gram-parivar-surveys-admin.xlsx"');
+    res.send(Buffer.from(buffer));
+  } catch (err) {
+    next(err);
+  }
+});
+
 // CRUD Modules matching Admin Sidebar Tabs
 router.use(
   '/jobs',
@@ -866,6 +931,68 @@ router.delete('/newsletter/:id', async (req, res, next) => {
     const deleted = await Newsletter.findByIdAndDelete(req.params.id).lean();
     if (!deleted) return res.status(404).json({ success: false, message: 'Subscriber not found.' });
     res.json({ success: true, deletedId: req.params.id });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Admin Consolidated Family Surveys Directory & .xlsx Download
+router.get('/surveys', async (req, res, next) => {
+  try {
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const village = String(req.query.village || '').trim();
+    const volunteerId = String(req.query.volunteerId || '').trim().toUpperCase();
+
+    const allSurveys = await FamilySurvey.find().sort({ createdAt: -1 }).lean();
+    const villages = [...new Set(allSurveys.map((s) => s.villageName).filter(Boolean))];
+    let items = allSurveys;
+    if (village && village !== 'All') {
+      items = items.filter((s) => s.villageName === village);
+    }
+    if (volunteerId && volunteerId !== 'ALL') {
+      items = items.filter((s) => String(s.volunteerId || '').toUpperCase() === volunteerId);
+    }
+    if (q) {
+      items = items.filter(
+        (s) =>
+          s.headName.toLowerCase().includes(q) ||
+          s.headPhone.includes(q) ||
+          s.villageName.toLowerCase().includes(q) ||
+          s.volunteerName.toLowerCase().includes(q) ||
+          s.volunteerId.toLowerCase().includes(q)
+      );
+    }
+    res.json({
+      success: true,
+      count: items.length,
+      stats: computeSurveyStats(allSurveys),
+      villages,
+      items,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/surveys/export', async (req, res, next) => {
+  try {
+    const village = String(req.query.village || '').trim();
+    const filter = {};
+    if (village && village !== 'All') filter.villageName = village;
+
+    const items = await FamilySurvey.find(filter).sort({ createdAt: 1 }).lean();
+    const buffer = await buildSurveyWorkbookBuffer(items, {
+      volunteerName: 'All Approved Volunteers (Admin Consolidated)',
+      volunteerId: 'ADMIN',
+      title: village && village !== 'All' ? `Consolidated Survey - ${village}` : 'Consolidated Gram Parivar Survey',
+    });
+
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader('Content-Disposition', 'attachment; filename="gram-parivar-surveys-admin.xlsx"');
+    res.send(Buffer.from(buffer));
   } catch (err) {
     next(err);
   }
@@ -1108,6 +1235,68 @@ router.delete('/users/:id', requireAdmin(['Super Admin']), async (req, res, next
     const deleted = await AdminUser.findByIdAndDelete(req.params.id).lean();
     if (!deleted) return res.status(404).json({ success: false, message: 'Admin user not found.' });
     res.json({ success: true, deletedId: req.params.id });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Admin Consolidated Family Surveys Directory & .xlsx Download
+router.get('/surveys', async (req, res, next) => {
+  try {
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const village = String(req.query.village || '').trim();
+    const volunteerId = String(req.query.volunteerId || '').trim().toUpperCase();
+
+    const allSurveys = await FamilySurvey.find().sort({ createdAt: -1 }).lean();
+    const villages = [...new Set(allSurveys.map((s) => s.villageName).filter(Boolean))];
+    let items = allSurveys;
+    if (village && village !== 'All') {
+      items = items.filter((s) => s.villageName === village);
+    }
+    if (volunteerId && volunteerId !== 'ALL') {
+      items = items.filter((s) => String(s.volunteerId || '').toUpperCase() === volunteerId);
+    }
+    if (q) {
+      items = items.filter(
+        (s) =>
+          s.headName.toLowerCase().includes(q) ||
+          s.headPhone.includes(q) ||
+          s.villageName.toLowerCase().includes(q) ||
+          s.volunteerName.toLowerCase().includes(q) ||
+          s.volunteerId.toLowerCase().includes(q)
+      );
+    }
+    res.json({
+      success: true,
+      count: items.length,
+      stats: computeSurveyStats(allSurveys),
+      villages,
+      items,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/surveys/export', async (req, res, next) => {
+  try {
+    const village = String(req.query.village || '').trim();
+    const filter = {};
+    if (village && village !== 'All') filter.villageName = village;
+
+    const items = await FamilySurvey.find(filter).sort({ createdAt: 1 }).lean();
+    const buffer = await buildSurveyWorkbookBuffer(items, {
+      volunteerName: 'All Approved Volunteers (Admin Consolidated)',
+      volunteerId: 'ADMIN',
+      title: village && village !== 'All' ? `Consolidated Survey - ${village}` : 'Consolidated Gram Parivar Survey',
+    });
+
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader('Content-Disposition', 'attachment; filename="gram-parivar-surveys-admin.xlsx"');
+    res.send(Buffer.from(buffer));
   } catch (err) {
     next(err);
   }

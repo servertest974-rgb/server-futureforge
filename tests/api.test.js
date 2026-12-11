@@ -509,4 +509,77 @@ test('Unified portal /api/auth works across Volunteer, Registration, Quick, and 
   });
   assert.equal(revokedMe.status, 403);
   assert.equal(revokedMe.data.code, 'LOGIN_APPROVAL_REVOKED');
+
+  // 6. Approved volunteer family survey CRUD + real Excel (.xlsx) export
+  const ExcelJS = require('exceljs');
+  await reqJson(`/api/admin/volunteers/${volAuth.data.user.id}/approve-login`, {
+    method: 'POST',
+    headers: adminHeaders,
+    body: JSON.stringify({ status: 'Active' }),
+  });
+
+  // Non-volunteer token must be rejected from volunteer surveys
+  const studentLogin2 = await reqJson('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      category: 'Student Registration',
+      authMethod: 'dob',
+      mobile: '9834567210',
+      dateOfBirth: '2002-04-15',
+    }),
+  });
+  const studentBlocked = await reqJson('/api/volunteers/surveys', {
+    headers: { Authorization: `Bearer ${studentLogin2.data.token}` },
+  });
+  assert.equal(studentBlocked.status, 403);
+
+  const volHeaders = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${passLogin.data.token}`,
+  };
+  const surveyCreate = await reqJson('/api/volunteers/surveys', {
+    method: 'POST',
+    headers: volHeaders,
+    body: JSON.stringify({
+      villageName: 'Kishanpur',
+      headName: 'Ramesh Verma',
+      headPhone: '9826012345',
+      totalMembers: 5,
+      members15To50: 3,
+      members50Plus: 1,
+      student: { name: 'Riya Verma', className: '10th', skill: 'Computer', interest: 'Science', phone: '9826012345' },
+      employed: { name: 'Ramesh Verma', work: 'Farming', skill: 'Agriculture', interest: 'Dairy', phone: '9826012345' },
+      unemployed: { name: 'Suresh Verma', education: '12th', skill: 'ITI', interest: 'Technical', phone: '9826012346' },
+      dropout: { name: 'Aman Verma', lastPassedClass: '8th', phone: '9826012347', reason: 'Financial need' },
+      skilledMember: { name: 'Sunita Verma', skill: 'Tailoring', age: '32', phone: '9826012348' },
+      health: { patientName: 'Babu Lal', disease: 'Blood Pressure' },
+      majorProblem: 'Need irrigation & youth ITI training center',
+    }),
+  });
+  assert.equal(surveyCreate.status, 201);
+  assert.equal(surveyCreate.data.item.serialNo, 1);
+
+  const surveyList = await reqJson('/api/volunteers/surveys', { headers: volHeaders });
+  assert.equal(surveyList.status, 200);
+  assert.equal(surveyList.data.items.length, 1);
+  assert.equal(surveyList.data.stats.totalMembersCovered, 5);
+
+  const xlsxRes = await fetch(`${baseUrl}/api/volunteers/surveys/export`, { headers: volHeaders });
+  assert.equal(xlsxRes.status, 200);
+  assert.match(xlsxRes.headers.get('content-type') || '', /spreadsheetml\.sheet/);
+  const buf = Buffer.from(await xlsxRes.arrayBuffer());
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(buf);
+  const sheet = wb.getWorksheet('ग्राम परिवार सर्वेक्षण फॉर्म');
+  assert.ok(sheet);
+  assert.equal(sheet.getCell('B1').value, 'मुखिया का नाम');
+  assert.equal(sheet.getCell('AF1').value, 'परिवार की प्रमुख समस्या');
+  assert.equal(sheet.getCell('B3').value, 'Ramesh Verma');
+  assert.equal(sheet.getCell('Y3').value, 'Financial need');
+  assert.equal(sheet.getCell('AF3').value, 'Need irrigation & youth ITI training center');
+
+  const adminSurveys = await reqJson('/api/admin/surveys', { headers: adminHeaders });
+  assert.equal(adminSurveys.status, 200);
+  assert.equal(adminSurveys.data.items.length, 1);
 });
