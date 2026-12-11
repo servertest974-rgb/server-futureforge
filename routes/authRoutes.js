@@ -25,6 +25,7 @@ router.post('/login', async (req, res, next) => {
     if (!result.ok) {
       return res.status(result.status).json({
         success: false,
+        ...(result.code ? { code: result.code } : {}),
         message: result.message,
       });
     }

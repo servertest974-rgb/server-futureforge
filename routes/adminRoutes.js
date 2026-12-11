@@ -69,6 +69,10 @@ const normalizeUnifiedRegistration = (doc, source) => ({
   areasOfInterest: Array.isArray(doc.areasOfInterest) ? doc.areasOfInterest : [],
   assignedRole: doc.assignedRole || '',
   status: doc.status || 'Pending',
+  loginApproved: source === 'volunteer' ? Boolean(doc.loginApproved) : undefined,
+  loginApprovalStatus:
+    source === 'volunteer' ? doc.loginApprovalStatus || (doc.loginApproved ? 'Approved' : 'Pending') : undefined,
+  approvedBy: doc.approvedBy || '',
   adminNotes: doc.adminNotes || '',
   createdAt: doc.createdAt,
   updatedAt: doc.updatedAt,
@@ -253,16 +257,30 @@ router.get('/overview', async (req, res, next) => {
   try {
     await ensureAdminSeedData(mongoose.connection);
 
-    const [registrations, openJobs, publishedBlogs, activeInitiatives, upcomingEvents, newsletterCount, adminUsersCount] =
-      await Promise.all([
-        fetchCombinedRegistrations(),
-        JobListing.countDocuments({ status: 'Open' }),
-        BlogPost.countDocuments({ status: 'Published' }),
-        Initiative.countDocuments({ status: 'Active' }),
-        EventItem.countDocuments({ status: 'Upcoming' }),
-        Newsletter.countDocuments(),
-        AdminUser.countDocuments({ status: 'Active' }),
-      ]);
+    const [
+      registrations,
+      openJobs,
+      publishedBlogs,
+      activeInitiatives,
+      upcomingEvents,
+      newsletterCount,
+      adminUsersCount,
+      pendingVolunteers,
+      pendingVolunteerApprovals,
+    ] = await Promise.all([
+      fetchCombinedRegistrations(),
+      JobListing.countDocuments({ status: 'Open' }),
+      BlogPost.countDocuments({ status: 'Published' }),
+      Initiative.countDocuments({ status: 'Active' }),
+      EventItem.countDocuments({ status: 'Upcoming' }),
+      Newsletter.countDocuments(),
+      AdminUser.countDocuments({ status: 'Active' }),
+      Volunteer.find({ loginApproved: { $ne: true }, loginApprovalStatus: { $ne: 'Rejected' }, status: { $ne: 'Rejected' } })
+        .sort({ createdAt: -1 })
+        .limit(6)
+        .lean(),
+      Volunteer.countDocuments({ loginApproved: { $ne: true }, loginApprovalStatus: { $ne: 'Rejected' }, status: { $ne: 'Rejected' } }),
+    ]);
 
     const stats = {
       totalRegistrations: registrations.length,
@@ -357,9 +375,11 @@ router.get('/overview', async (req, res, next) => {
         upcomingEvents,
         newsletterSubscribers: newsletterCount,
         adminUsers: adminUsersCount,
+        pendingVolunteerApprovals,
       },
       trends30Days: days,
       categoryBreakdown,
+      pendingVolunteers,
       recentRegistrations: registrations.slice(0, 8),
     });
   } catch (err) {
@@ -378,7 +398,7 @@ router.get('/registrations', async (req, res, next) => {
 
     let items = await fetchCombinedRegistrations();
 
-    if (source === 'full' || source === 'quick') {
+    if (source === 'full' || source === 'quick' || source === 'volunteer') {
       items = items.filter((item) => item.source === source);
     }
     if (group === 'members') {
@@ -470,8 +490,18 @@ router.patch('/registrations/:source/:id', async (req, res, next) => {
       }
     }
     if (req.body.adminNotes !== undefined) updates.adminNotes = String(req.body.adminNotes).trim();
-    if (source === 'volunteer' && req.body.assignedRole) {
-      updates.assignedRole = String(req.body.assignedRole).trim();
+    if (source === 'volunteer') {
+      if (req.body.assignedRole) updates.assignedRole = String(req.body.assignedRole).trim();
+      if (typeof req.body.loginApproved === 'boolean') {
+        updates.loginApproved = req.body.loginApproved;
+        updates.loginApprovalStatus = req.body.loginApproved ? 'Approved' : 'Rejected';
+        if (req.body.loginApproved) {
+          updates.approvedBy = req.admin.name;
+          updates.approvedAt = new Date();
+          updates.rejectionReason = '';
+          if (!updates.status) updates.status = 'Verified';
+        }
+      }
     }
 
     const updated = await Model.findByIdAndUpdate(id, updates, { new: true, runValidators: true }).lean();
@@ -512,17 +542,36 @@ router.delete('/registrations/:source/:id', async (req, res, next) => {
   }
 });
 
-// Dedicated Volunteer Management (Admin)
+// Dedicated Volunteer Management & Login Approval (Admin)
 router.get('/volunteers', async (req, res, next) => {
   try {
     const q = String(req.query.q || '').trim().toLowerCase();
     const state = String(req.query.state || '').trim();
     const status = String(req.query.status || '').trim();
+    const approval = String(req.query.loginApprovalStatus || req.query.approval || 'All').trim();
     const filter = {};
     if (state && state !== 'All') filter.state = state;
     if (status && status !== 'All') filter.status = status;
+    if (approval && approval !== 'All') {
+      if (approval === 'Pending') {
+        filter.loginApproved = { $ne: true };
+        filter.loginApprovalStatus = { $ne: 'Rejected' };
+      } else if (approval === 'Approved') {
+        filter.loginApproved = true;
+      } else if (approval === 'Rejected') {
+        filter.loginApprovalStatus = 'Rejected';
+      }
+    }
 
-    let items = await Volunteer.find(filter).sort({ createdAt: -1 }).lean();
+    const [filteredDocs, allTotal, pendingCount, approvedCount, rejectedCount] = await Promise.all([
+      Volunteer.find(filter).sort({ createdAt: -1 }).lean(),
+      Volunteer.countDocuments(),
+      Volunteer.countDocuments({ loginApproved: { $ne: true }, loginApprovalStatus: { $ne: 'Rejected' } }),
+      Volunteer.countDocuments({ loginApproved: true }),
+      Volunteer.countDocuments({ loginApprovalStatus: 'Rejected' }),
+    ]);
+
+    let items = filteredDocs;
     if (q) {
       items = items.filter(
         (v) =>
@@ -533,7 +582,17 @@ router.get('/volunteers', async (req, res, next) => {
           v.cityBlock.toLowerCase().includes(q)
       );
     }
-    res.json({ success: true, count: items.length, items });
+    res.json({
+      success: true,
+      count: items.length,
+      counts: {
+        total: allTotal,
+        pendingApproval: pendingCount,
+        approved: approvedCount,
+        rejected: rejectedCount,
+      },
+      items,
+    });
   } catch (err) {
     next(err);
   }
@@ -553,17 +612,86 @@ router.post('/volunteers', async (req, res, next) => {
       });
     }
     const volunteerId = await Counter.getNextVolunteerId();
+    const autoApprove = req.body.loginApproved !== false;
     const item = await Volunteer.create({
       ...check.value,
       volunteerId,
       registrationId: volunteerId,
       status: req.body.status || 'Verified',
+      loginApproved: autoApprove,
+      loginApprovalStatus: autoApprove ? 'Approved' : 'Pending',
+      approvedBy: autoApprove ? req.admin.name : '',
+      approvedAt: autoApprove ? new Date() : null,
       assignedRole: String(req.body.assignedRole || 'Field Volunteer').trim(),
       assignedDistrict: String(req.body.assignedDistrict || check.value.district).trim(),
       adminNotes: String(req.body.adminNotes || '').trim(),
       verifiedAt: new Date(),
     });
     res.status(201).json({ success: true, item });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/volunteers/:id/approve-login', async (req, res, next) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid volunteer ID.' });
+    }
+    const volunteer = await Volunteer.findById(req.params.id);
+    if (!volunteer) {
+      return res.status(404).json({ success: false, message: 'Volunteer not found.' });
+    }
+
+    volunteer.loginApproved = true;
+    volunteer.loginApprovalStatus = 'Approved';
+    volunteer.approvedBy = req.admin.name;
+    volunteer.approvedAt = new Date();
+    volunteer.rejectionReason = '';
+    volunteer.verifiedAt = volunteer.verifiedAt || new Date();
+    if (volunteer.status === 'Pending' || volunteer.status === 'Rejected') {
+      volunteer.status = req.body.status || 'Active';
+    }
+    if (req.body.assignedRole) volunteer.assignedRole = String(req.body.assignedRole).trim();
+    if (req.body.assignedDistrict) volunteer.assignedDistrict = String(req.body.assignedDistrict).trim();
+    if (req.body.adminNotes !== undefined) volunteer.adminNotes = String(req.body.adminNotes).trim();
+
+    await volunteer.save();
+    res.json({
+      success: true,
+      message: `Volunteer login approved for ${volunteer.volunteerId}.`,
+      item: volunteer.toObject(),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/volunteers/:id/reject-login', async (req, res, next) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid volunteer ID.' });
+    }
+    const volunteer = await Volunteer.findById(req.params.id);
+    if (!volunteer) {
+      return res.status(404).json({ success: false, message: 'Volunteer not found.' });
+    }
+
+    const isRevoke = req.body.action === 'revoke';
+    volunteer.loginApproved = false;
+    volunteer.loginApprovalStatus = isRevoke ? 'Pending' : 'Rejected';
+    volunteer.rejectionReason = String(req.body.reason || req.body.rejectionReason || '').trim();
+    volunteer.status = isRevoke ? 'Pending' : 'Rejected';
+    if (req.body.adminNotes !== undefined) volunteer.adminNotes = String(req.body.adminNotes).trim();
+
+    await volunteer.save();
+    res.json({
+      success: true,
+      message: isRevoke
+        ? `Volunteer login access revoked for ${volunteer.volunteerId}.`
+        : `Volunteer login rejected for ${volunteer.volunteerId}.`,
+      item: volunteer.toObject(),
+    });
   } catch (err) {
     next(err);
   }
@@ -580,6 +708,20 @@ router.patch('/volunteers/:id', async (req, res, next) => {
       if (updates.status === 'Verified' || updates.status === 'Active') {
         updates.verifiedAt = new Date();
       }
+    }
+    if (typeof req.body.loginApproved === 'boolean') {
+      updates.loginApproved = req.body.loginApproved;
+      updates.loginApprovalStatus = req.body.loginApproved
+        ? 'Approved'
+        : req.body.loginApprovalStatus || 'Pending';
+      if (req.body.loginApproved) {
+        updates.approvedBy = req.admin.name;
+        updates.approvedAt = new Date();
+        updates.rejectionReason = '';
+      }
+    }
+    if (req.body.rejectionReason !== undefined) {
+      updates.rejectionReason = String(req.body.rejectionReason).trim();
     }
     if (req.body.assignedRole !== undefined) updates.assignedRole = String(req.body.assignedRole).trim();
     if (req.body.assignedDistrict !== undefined) updates.assignedDistrict = String(req.body.assignedDistrict).trim();
@@ -796,6 +938,8 @@ router.get('/export', async (req, res, next) => {
         'Areas of Interest',
         'Assigned Role',
         'Status',
+        'Login Approval',
+        'Approved By',
         'Created At',
       ];
       const volunteers = await Volunteer.find().sort({ createdAt: -1 }).lean();
@@ -812,6 +956,8 @@ router.get('/export', async (req, res, next) => {
         Array.isArray(v.areasOfInterest) ? v.areasOfInterest.join('; ') : '',
         v.assignedRole,
         v.status,
+        v.loginApprovalStatus || (v.loginApproved ? 'Approved' : 'Pending'),
+        v.approvedBy || '',
         v.createdAt ? new Date(v.createdAt).toISOString() : '',
       ]);
     } else if (type === 'newsletter') {

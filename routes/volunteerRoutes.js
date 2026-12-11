@@ -49,7 +49,9 @@ router.get('/lookup', async (req, res, next) => {
     }
 
     const volunteer = await Volunteer.findOne({ volunteerId, mobile })
-      .select('volunteerId registrationId fullName state district cityBlock areasOfInterest status assignedRole createdAt')
+      .select(
+        'volunteerId registrationId fullName state district cityBlock areasOfInterest status loginApproved loginApprovalStatus rejectionReason assignedRole createdAt'
+      )
       .lean();
 
     if (!volunteer) {
@@ -85,6 +87,7 @@ router.post('/login', async (req, res, next) => {
     if (!result.ok) {
       return res.status(result.status).json({
         success: false,
+        ...(result.code ? { code: result.code } : {}),
         message: result.message,
       });
     }
@@ -127,13 +130,15 @@ router.post('/', async (req, res, next) => {
       volunteerId,
       registrationId: volunteerId,
       assignedDistrict: check.value.district,
+      loginApproved: false,
+      loginApprovalStatus: 'Pending',
     });
 
     res.status(201).json({
       success: true,
       volunteerId: created.volunteerId,
       registrationId: created.registrationId,
-      message: 'Volunteer registration completed successfully.',
+      message: 'Volunteer registration submitted. Login access will activate after Admin approval.',
       volunteer: {
         volunteerId: created.volunteerId,
         fullName: created.fullName,
@@ -143,6 +148,8 @@ router.post('/', async (req, res, next) => {
         cityBlock: created.cityBlock,
         areasOfInterest: created.areasOfInterest,
         status: created.status,
+        loginApproved: created.loginApproved,
+        loginApprovalStatus: created.loginApprovalStatus,
         assignedRole: created.assignedRole,
         createdAt: created.createdAt,
       },

@@ -81,6 +81,12 @@ const serializePortalUser = (doc, kind, hasPasswordOverride = null) => {
     qualification: doc.qualification || '',
     areasOfInterest: Array.isArray(doc.areasOfInterest) ? doc.areasOfInterest : [],
     status: doc.status || 'Pending',
+    loginApproved: kind === 'volunteer' ? Boolean(doc.loginApproved) : true,
+    loginApprovalStatus:
+      kind === 'volunteer' ? doc.loginApprovalStatus || (doc.loginApproved ? 'Approved' : 'Pending') : 'Approved',
+    approvedBy: doc.approvedBy || '',
+    approvedAt: doc.approvedAt || null,
+    rejectionReason: doc.rejectionReason || '',
     assignedRole: doc.assignedRole || '',
     availability: doc.availability || '',
     adminNotes: doc.adminNotes || '',
@@ -259,10 +265,39 @@ const authenticatePortalAccount = async ({
     };
   }
 
-  if (matched.doc.status === 'Rejected') {
+  if (matched.kind === 'volunteer') {
+    if (matched.doc.loginApprovalStatus === 'Rejected' || matched.doc.status === 'Rejected') {
+      return {
+        ok: false,
+        status: 403,
+        code: 'LOGIN_REJECTED',
+        message:
+          matched.doc.rejectionReason ||
+          'Your Volunteer login request was rejected or suspended by Admin.',
+      };
+    }
+    if (matched.doc.status === 'Inactive') {
+      return {
+        ok: false,
+        status: 403,
+        code: 'LOGIN_INACTIVE',
+        message: 'Your Volunteer account is currently inactive. Please contact Admin.',
+      };
+    }
+    if (!matched.doc.loginApproved) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'LOGIN_PENDING_APPROVAL',
+        message:
+          'Your Volunteer account is pending Admin approval. Login access will work once approved by Admin.',
+      };
+    }
+  } else if (matched.doc.status === 'Rejected') {
     return {
       ok: false,
       status: 403,
+      code: 'LOGIN_REJECTED',
       message: 'This registration application has been marked Rejected. Please contact support.',
     };
   }
@@ -306,6 +341,14 @@ const requirePortalUser = async (req, res, next) => {
 
     if (!doc) {
       return res.status(401).json({ success: false, message: 'Account not found.' });
+    }
+
+    if (decoded.kind === 'volunteer' && (!doc.loginApproved || doc.loginApprovalStatus === 'Rejected' || doc.status === 'Rejected' || doc.status === 'Inactive')) {
+      return res.status(403).json({
+        success: false,
+        code: 'LOGIN_APPROVAL_REVOKED',
+        message: 'Volunteer login approval is required or has been revoked by Admin.',
+      });
     }
 
     req.portalKind = decoded.kind;

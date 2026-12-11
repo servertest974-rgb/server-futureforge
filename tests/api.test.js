@@ -275,6 +275,8 @@ test('Volunteer registration validates, deduplicates, supports lookup, and syncs
   assert.equal(created.status, 201);
   assert.match(created.data.volunteerId, /^FFF-VOL-\d{4}-\d{4}$/);
   assert.equal(created.data.volunteer.status, 'Pending');
+  assert.equal(created.data.volunteer.loginApproved, false);
+  assert.equal(created.data.volunteer.loginApprovalStatus, 'Pending');
 
   const duplicate = await reqJson('/api/volunteers', {
     method: 'POST',
@@ -305,6 +307,7 @@ test('Volunteer registration validates, deduplicates, supports lookup, and syncs
   const lookup = await reqJson(`/api/volunteers/lookup?volunteerId=${created.data.volunteerId}&mobile=9876543210`);
   assert.equal(lookup.status, 200);
   assert.equal(lookup.data.volunteer.fullName, 'Vikram Patel');
+  assert.equal(lookup.data.volunteer.loginApproved, false);
 
   const badVolLogin = await reqJson('/api/volunteers/login', {
     method: 'POST',
@@ -313,13 +316,14 @@ test('Volunteer registration validates, deduplicates, supports lookup, and syncs
   });
   assert.equal(badVolLogin.status, 401);
 
-  const volLoginDob = await reqJson('/api/volunteers/login', {
+  // Unapproved volunteer must be blocked from login until Admin approves
+  const pendingBlock = await reqJson('/api/volunteers/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ mobile: '9876543210', dateOfBirth: '1999-08-12' }),
   });
-  assert.equal(volLoginDob.status, 200);
-  assert.equal(volLoginDob.data.volunteer.volunteerId, created.data.volunteerId);
+  assert.equal(pendingBlock.status, 403);
+  assert.equal(pendingBlock.data.code, 'LOGIN_PENDING_APPROVAL');
 
   const login = await reqJson('/api/admin/login', {
     method: 'POST',
@@ -337,25 +341,41 @@ test('Volunteer registration validates, deduplicates, supports lookup, and syncs
   const overview = await reqJson('/api/admin/overview', { headers: authHeaders });
   assert.equal(overview.status, 200);
   assert.equal(overview.data.stats.volunteers, 1);
+  assert.equal(overview.data.counts.pendingVolunteerApprovals, 1);
 
-  const list = await reqJson('/api/admin/volunteers?state=Madhya+Pradesh', { headers: authHeaders });
+  const list = await reqJson('/api/admin/volunteers?state=Madhya+Pradesh&loginApprovalStatus=Pending', {
+    headers: authHeaders,
+  });
   assert.equal(list.status, 200);
   assert.equal(list.data.items.length, 1);
 
-  const patch = await reqJson(`/api/admin/volunteers/${list.data.items[0]._id}`, {
-    method: 'PATCH',
+  // Admin approves Volunteer login
+  const approveRes = await reqJson(`/api/admin/volunteers/${list.data.items[0]._id}/approve-login`, {
+    method: 'POST',
     headers: authHeaders,
-    body: JSON.stringify({ status: 'Active', assignedRole: 'Block Coordinator' }),
+    body: JSON.stringify({ assignedRole: 'Block Coordinator', status: 'Active' }),
   });
-  assert.equal(patch.status, 200);
-  assert.equal(patch.data.item.status, 'Active');
-  assert.equal(patch.data.item.assignedRole, 'Block Coordinator');
+  assert.equal(approveRes.status, 200);
+  assert.equal(approveRes.data.item.loginApproved, true);
+  assert.equal(approveRes.data.item.loginApprovalStatus, 'Approved');
+  assert.equal(approveRes.data.item.assignedRole, 'Block Coordinator');
+
+  // Now Volunteer login succeeds
+  const volLoginDob = await reqJson('/api/volunteers/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mobile: '9876543210', dateOfBirth: '1999-08-12' }),
+  });
+  assert.equal(volLoginDob.status, 200);
+  assert.equal(volLoginDob.data.volunteer.volunteerId, created.data.volunteerId);
+  assert.equal(volLoginDob.data.volunteer.loginApproved, true);
 
   const volCsv = await fetch(`${baseUrl}/api/admin/export?type=volunteers`, { headers: authHeaders });
   assert.equal(volCsv.status, 200);
   const volCsvText = await volCsv.text();
   assert.match(volCsvText, /FFF-VOL-/);
   assert.match(volCsvText, /Vikram Patel/);
+  assert.match(volCsvText, /Approved/);
 });
 
 test('Unified portal /api/auth works across Volunteer, Registration, Quick, and Newsletter accounts', async () => {
@@ -462,4 +482,31 @@ test('Unified portal /api/auth works across Volunteer, Registration, Quick, and 
   });
   assert.equal(lookupId.status, 200);
   assert.ok(lookupId.data.matches.some((m) => m.fullName === 'Asha Verma'));
+
+  // 5. Revoking volunteer approval immediately blocks active token & future login
+  const adminLogin = await reqJson('/api/admin/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      email: 'admin@futureforge.in',
+      password: process.env.ADMIN_PASSWORD || 'Admin@1234',
+    }),
+  });
+  const adminHeaders = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${adminLogin.data.token}`,
+  };
+  const revokeRes = await reqJson(`/api/admin/volunteers/${volAuth.data.user.id}/reject-login`, {
+    method: 'POST',
+    headers: adminHeaders,
+    body: JSON.stringify({ reason: 'Verification paused by coordinator' }),
+  });
+  assert.equal(revokeRes.status, 200);
+  assert.equal(revokeRes.data.item.loginApproved, false);
+
+  const revokedMe = await reqJson('/api/auth/me', {
+    headers: { Authorization: `Bearer ${passLogin.data.token}` },
+  });
+  assert.equal(revokedMe.status, 403);
+  assert.equal(revokedMe.data.code, 'LOGIN_APPROVAL_REVOKED');
 });
