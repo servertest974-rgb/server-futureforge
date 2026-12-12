@@ -17,6 +17,16 @@ const volunteerRoutes = require('./routes/volunteerRoutes');
 const surveyRoutes = require('./routes/surveyRoutes');
 const authRoutes = require('./routes/authRoutes');
 const adminRoutes = require('./routes/adminRoutes');
+const uploadRoutes = require('./routes/uploadRoutes');
+const formSubmissionsRoutes = require('./routes/formSubmissionsRoutes');
+const publicFeedsRoutes = require('./routes/publicFeedsRoutes');
+const {
+  ALLOWED_EMAIL_RE,
+  normalizeMobileNumber,
+  sanitizeDetails,
+  verifyAttachmentList,
+  parseOptionalAge,
+} = require('./utils/formValidation');
 
 const app = express();
 
@@ -33,7 +43,7 @@ app.use(
     credentials: true,
   })
 );
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '5mb' }));
 
 const escapeRegex = (val) => String(val || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const REGISTRATION_CATEGORIES = [
@@ -41,12 +51,19 @@ const REGISTRATION_CATEGORIES = [
   'Student Registration',
   'Job Seeker Registration',
   'Employer Registration',
+  'Job Vacancy Posting',
   'Skill Development Registration',
   'Women Empowerment Registration',
+  'Entrepreneurship Registration',
   'Volunteer Registration',
   'Village Representative Registration',
   'Mentor Registration',
   'Partnership Registration',
+  'Health Awareness Registration',
+  'Legal Awareness Registration',
+  'Government Scheme Registration',
+  'Local Talent Registration',
+  'Event Registration',
   'Newsletter Subscription',
 ];
 const REGISTRATION_INTERESTS = [
@@ -57,6 +74,11 @@ const REGISTRATION_INTERESTS = [
   'Entrepreneurship',
   'Volunteering',
   'Rural Development',
+  'Health Awareness',
+  'Legal Awareness',
+  'Government Schemes',
+  'Local Talent',
+  'Youth Leadership',
   'Other',
 ];
 
@@ -158,79 +180,96 @@ app.post('/api/quick-registration', async (req, res, next) => {
   }
 });
 
-// 3. Full public registration form
+// 3. Full public registration form (supports all category-specific registration forms + file attachments)
 app.post('/api/registrations', async (req, res, next) => {
   try {
     const {
+      formCode = '',
       category,
       fullName,
       gender = '',
       dateOfBirth = '',
+      age = '',
       mobile,
+      whatsappNumber = '',
       email = '',
       state = '',
       district = '',
       cityBlock = '',
       qualification = '',
       areasOfInterest = [],
+      details = {},
+      attachments = [],
       agreedToTerms,
     } = req.body;
 
     const cleanName = String(fullName || '').trim();
-    const mobileDigits = String(mobile || '').replace(/\D/g, '');
-    const cleanMobile =
-      mobileDigits.length === 12 && mobileDigits.startsWith('91')
-        ? mobileDigits.slice(2)
-        : mobileDigits;
+    const cleanMobile = normalizeMobileNumber(mobile);
+    const cleanWhatsapp = whatsappNumber ? normalizeMobileNumber(whatsappNumber) : '';
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanInterests = Array.isArray(areasOfInterest)
-      ? [...new Set(areasOfInterest.map((value) => String(value).trim()))]
-      : null;
+      ? [...new Set(areasOfInterest.map((value) => String(value).trim()).filter(Boolean))]
+      : [];
     const parsedDate = dateOfBirth ? new Date(dateOfBirth) : null;
+    const parsedAge = parseOptionalAge(age);
 
     if (!REGISTRATION_CATEGORIES.includes(category)) {
       return res.status(400).json({ success: false, message: 'Please select a valid registration type.' });
     }
-    if (!cleanName || cleanName.length > 120) {
-      return res.status(400).json({ success: false, message: 'Please provide a name up to 120 characters.' });
+    if (!cleanName || cleanName.length > 160) {
+      return res.status(400).json({ success: false, message: 'Please provide a name up to 160 characters.' });
     }
     if (!/^\d{10}$/.test(cleanMobile)) {
       return res.status(400).json({ success: false, message: 'Please provide a valid 10-digit mobile number.' });
     }
-    if (!['Female', 'Male', 'Other', 'Prefer not to say'].includes(gender)) {
+    if (cleanWhatsapp && !/^\d{10}$/.test(cleanWhatsapp)) {
+      return res.status(400).json({ success: false, message: 'Please provide a valid 10-digit WhatsApp number.' });
+    }
+    if (gender && !['Female', 'Male', 'Other', 'Prefer not to say'].includes(gender)) {
       return res.status(400).json({ success: false, message: 'Please select a valid gender.' });
     }
-    if (!dateOfBirth || !parsedDate || Number.isNaN(parsedDate.getTime()) || parsedDate > new Date()) {
+    if (dateOfBirth && (!parsedDate || Number.isNaN(parsedDate.getTime()) || parsedDate > new Date())) {
       return res.status(400).json({ success: false, message: 'Please provide a valid date of birth.' });
     }
-    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    if (Number.isNaN(parsedAge)) {
+      return res.status(400).json({ success: false, message: 'Please provide a valid age between 1 and 120.' });
+    }
+    if (cleanEmail && !ALLOWED_EMAIL_RE.test(cleanEmail)) {
       return res.status(400).json({ success: false, message: 'Please provide a valid email address.' });
     }
-    if (cleanInterests === null || cleanInterests.some((value) => !REGISTRATION_INTERESTS.includes(value))) {
+    if (!Array.isArray(areasOfInterest) || cleanInterests.some((value) => !REGISTRATION_INTERESTS.includes(value))) {
       return res.status(400).json({ success: false, message: 'Please select valid areas of interest.' });
     }
     if (agreedToTerms !== true) {
       return res.status(400).json({ success: false, message: 'Please agree to the Terms & Privacy Policy.' });
     }
 
+    const cleanAttachments = await verifyAttachmentList(attachments);
+    const cleanDetails = sanitizeDetails(details);
     const registrationId = await Counter.getNextRegistrationId();
-    await Registration.create({
+
+    const record = await Registration.create({
       registrationId,
+      formCode: String(formCode || '').trim().slice(0, 24),
       category,
       fullName: cleanName,
-      gender,
+      gender: gender || '',
       dateOfBirth: parsedDate,
+      age: parsedAge,
       mobile: cleanMobile,
+      whatsappNumber: cleanWhatsapp,
       email: cleanEmail,
       state: String(state).trim().slice(0, 100),
       district: String(district).trim().slice(0, 100),
-      cityBlock: String(cityBlock).trim().slice(0, 100),
+      cityBlock: String(cityBlock).trim().slice(0, 120),
       qualification: String(qualification).trim().slice(0, 120),
       areasOfInterest: cleanInterests,
+      details: cleanDetails,
+      attachments: cleanAttachments,
       agreedToTerms,
     });
 
-    res.status(201).json({ success: true, registrationId });
+    res.status(201).json({ success: true, registrationId, item: record });
   } catch (err) {
     next(err);
   }
@@ -272,27 +311,58 @@ app.get('/api/schemes', async (req, res, next) => {
   }
 });
 
-// 5. Footer Newsletter Subscription Endpoint
+// 5. Newsletter Subscription Endpoint (Footer Email + Form 19 Full Details)
 app.post('/api/newsletter', async (req, res, next) => {
   try {
     const email = String(req.body.email || '').trim().toLowerCase();
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    const fullName = String(req.body.fullName || '').trim().slice(0, 120);
+    const whatsappNumber = req.body.whatsappNumber ? normalizeMobileNumber(req.body.whatsappNumber) : '';
+    const areaOfInterest = String(req.body.areaOfInterest || '').trim().slice(0, 120);
+    const consent = req.body.consent !== false && req.body.agreedToTerms !== false;
+
+    if (!email || !ALLOWED_EMAIL_RE.test(email)) {
       return res.status(400).json({
         success: false,
         message: 'Please provide a valid email address.',
       });
     }
+    if (whatsappNumber && !/^\d{10}$/.test(whatsappNumber)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please enter a valid 10-digit WhatsApp number.',
+      });
+    }
+    if (!consent) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please agree to receive updates.',
+      });
+    }
 
     const existing = await Newsletter.findOne({ email });
     if (existing) {
+      if (fullName || whatsappNumber || areaOfInterest) {
+        if (fullName) existing.fullName = fullName;
+        if (whatsappNumber) existing.whatsappNumber = whatsappNumber;
+        if (areaOfInterest) existing.areaOfInterest = areaOfInterest;
+        existing.status = 'Active';
+        await existing.save();
+      }
       return res.json({
         success: true,
         alreadySubscribed: true,
         message: 'You are already subscribed to Future Forge updates.',
+        subscription: existing,
       });
     }
 
-    const sub = await Newsletter.create({ email });
+    const sub = await Newsletter.create({
+      fullName,
+      email,
+      whatsappNumber,
+      areaOfInterest,
+      consent: true,
+    });
     res.status(201).json({
       success: true,
       message: 'Subscribed successfully to Future Forge updates.',
@@ -344,7 +414,10 @@ app.get('/api/events', async (req, res, next) => {
   }
 });
 
-// 7. Volunteer Survey & Dedicated Volunteer APIs
+// 7. Volunteer Survey, Uploads, Dedicated Form Submissions, Public Feeds & Auth APIs
+app.use('/api/uploads', uploadRoutes);
+app.use('/api', publicFeedsRoutes);
+app.use('/api', formSubmissionsRoutes);
 app.use('/api/volunteers/surveys', surveyRoutes);
 app.use('/api/volunteers', volunteerRoutes);
 

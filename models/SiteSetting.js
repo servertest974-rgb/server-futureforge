@@ -27,6 +27,38 @@ const siteSettingSchema = new mongoose.Schema(
       type: String,
       default: 'श्री हरिओम वर्मा जी की पहल — युवा, महिला और ग्रामीण सशक्तिकरण',
     },
+    founderDeskQuoteEn: {
+      type: String,
+      default:
+        'Our mission is to empower every youth, every woman, and every village with education, skills, and opportunities toward a self-reliant India.',
+    },
+    founderDeskQuoteHi: {
+      type: String,
+      default:
+        'हमारा उद्देश्य प्रत्येक युवा, महिला और गाँव को शिक्षा, कौशल और विकास के अवसरों से जोड़कर आत्मनिर्भर समाज का निर्माण करना है।',
+    },
+    seoTitle: {
+      type: String,
+      default: 'Future Forge Foundation | Education, Skills, Employment & Rural Development',
+    },
+    seoDescription: {
+      type: String,
+      default:
+        'Future Forge Foundation, an initiative by Shri Hariom Verma, empowers youth and women through education, skill development, employment opportunities, entrepreneurship and rural development.',
+    },
+    seoKeywords: {
+      type: String,
+      default:
+        'Future Forge Foundation, Hariom Verma, Youth Empowerment, Rural Development, Skill Development, Employment Opportunities, Career Guidance, Women Empowerment, Digital Education, Viksit Bharat 2047',
+    },
+    siteUrl: { type: String, default: 'https://www.futureforge.in' },
+    ogImage: { type: String, default: '/assets/hero-youth.png' },
+    googleVerificationCode: { type: String, default: '' },
+    youtubeUrl: { type: String, default: 'https://www.youtube.com' },
+    facebookUrl: { type: String, default: 'https://www.facebook.com' },
+    instagramUrl: { type: String, default: 'https://www.instagram.com' },
+    linkedinUrl: { type: String, default: 'https://www.linkedin.com' },
+    twitterUrl: { type: String, default: 'https://x.com' },
     updatedBy: { type: String, default: 'Admin' },
   },
   { timestamps: true }

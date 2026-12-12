@@ -5,7 +5,9 @@ const Initiative = require('../models/Initiative');
 const EventItem = require('../models/EventItem');
 const MediaItem = require('../models/MediaItem');
 const SiteSetting = require('../models/SiteSetting');
+const UpdateBroadcast = require('../models/UpdateBroadcast');
 const { hashPassword } = require('./adminAuth');
+const { INITIAL_BLOGS_FULL } = require('./blogSeedData');
 
 const INITIAL_JOBS = [
   {
@@ -82,55 +84,10 @@ const INITIAL_JOBS = [
   },
 ];
 
-const INITIAL_BLOGS = [
-  {
-    titleEn: 'New Skill Opportunities for Rural Youth',
-    titleHi: 'गाँव के युवाओं के लिए कौशल विकास के नए अवसर',
-    slug: 'rural-youth-skill-opportunities',
-    category: 'Skills',
-    author: 'Shri Hariom Verma',
-    excerptEn: 'How district-level vocational workshops are bridging youth unemployment.',
-    excerptHi: 'जिला स्तरीय व्यावसायिक कार्यशालाएँ ग्रामीण युवाओं को आत्मनिर्भर बना रही हैं।',
-    contentEn: 'Practical technical training combined with job placement counseling empowers young citizens across semi-urban and rural blocks.',
-    contentHi: 'व्यावहारिक तकनीकी प्रशिक्षण और रोजगार मार्गदर्शन ग्रामीण व अर्ध-शहरी क्षेत्रों के युवाओं को सशक्त बनाता है।',
-    coverImage: '/assets/blog-1.jpg',
-    status: 'Published',
-    views: 2410,
-  },
-  {
-    titleEn: 'Employment Portal Creating Local Opportunities',
-    titleHi: 'रोज़गार पोर्टल: स्थानीय युवाओं को मिल रहा लाभ',
-    slug: 'employment-portal-local-opportunities',
-    category: 'Employment',
-    author: 'Editorial Desk',
-    excerptEn: 'Connecting vetted regional employers with skilled local talent directly.',
-    excerptHi: 'क्षेत्रीय नियोक्ताओं और प्रशिक्षित स्थानीय युवाओं के बीच सीधा सेतु।',
-    contentEn: 'Our employment portal streamlines job discovery, resume mentoring, and interview preparation for first-time job seekers.',
-    contentHi: 'रोजगार पोर्टल पहली बार नौकरी खोजने वाले युवाओं को सीधा अवसर और साक्षात्कार मार्गदर्शन प्रदान करता है।',
-    coverImage: '/assets/blog-2.jpg',
-    status: 'Published',
-    views: 3120,
-  },
-  {
-    titleEn: 'Women Empowerment Through Self-Help Micro-Enterprises',
-    titleHi: 'स्व-सहायता सूक्ष्म उद्यमों से महिला सशक्तिकरण',
-    slug: 'women-shg-micro-enterprises',
-    category: 'Women Empowerment',
-    author: 'Future Forge Team',
-    excerptEn: 'Rural women groups launching sustainable stitching, dairy, and digital centers.',
-    excerptHi: 'ग्रामीण महिला समूह सिलाई, डेयरी और डिजिटल केंद्रों के माध्यम से आत्मनिर्भर बन रही हैं।',
-    contentEn: 'Structured financial literacy, SHG credit linkage, and cooperative marketing help women achieve lasting economic independence.',
-    contentHi: 'वित्तीय साक्षरता और बाजार जुड़ाव महिलाओं को स्थायी आर्थिक आत्मनिर्भरता की ओर ले जाता है।',
-    coverImage: '/assets/blog-3.jpg',
-    status: 'Published',
-    views: 1890,
-  },
-];
-
 const INITIAL_INITIATIVES = [
   {
-    titleEn: 'Youth Education & Dropout Re-entry Guidance',
-    titleHi: 'युवा शिक्षा एवं ड्रॉपआउट पुनः अध्ययन मार्गदर्शन',
+    titleEn: 'Future Education Mission',
+    titleHi: 'भविष्य शिक्षा मिशन',
     category: 'Education',
     beneficiariesCount: 3842,
     districtsCovered: 14,
@@ -141,19 +98,31 @@ const INITIAL_INITIATIVES = [
     image: '/assets/init-education.jpg',
   },
   {
-    titleEn: 'Rozgar Setu & Placement Drives',
-    titleHi: 'रोज़गार सेतु एवं प्लेसमेंट अभियान',
+    titleEn: 'Future Employment Mission',
+    titleHi: 'भविष्य रोज़गार मिशन',
     category: 'Employment',
     beneficiariesCount: 2916,
     districtsCovered: 11,
     leadName: 'Placement Cell',
     status: 'Active',
-    descriptionEn: 'Regional job fairs connecting trained youth with trusted MSMEs and employers.',
-    descriptionHi: 'क्षेत्रीय रोजगार मेलों के माध्यम से प्रशिक्षित युवाओं को विश्वसनीय नियोक्ताओं से जोड़ना।',
+    descriptionEn: 'Regional job fairs, resume coaching, and employment portal connecting youth with trusted employers.',
+    descriptionHi: 'क्षेत्रीय रोजगार मेलों व रोजगार पोर्टल के माध्यम से प्रशिक्षित युवाओं को विश्वसनीय नियोक्ताओं से जोड़ना।',
     image: '/assets/init-employment.jpg',
   },
   {
-    titleEn: 'Saksham Mahila Livelihood Mission',
+    titleEn: 'Future Skill Academy',
+    titleHi: 'भविष्य कौशल अकादमी',
+    category: 'Skills',
+    beneficiariesCount: 3420,
+    districtsCovered: 12,
+    leadName: 'Skill Training Wing',
+    status: 'Active',
+    descriptionEn: 'Hands-on computer, AI awareness, technical trade, communication, and vocational workshops.',
+    descriptionHi: 'कंप्यूटर, डिजिटल तकनीक, संचार कौशल, टैली एवं व्यावहारिक व्यावसायिक प्रशिक्षण।',
+    image: '/assets/init-skills.jpg',
+  },
+  {
+    titleEn: 'Future Women Empowerment',
     titleHi: 'सक्षम महिला आजीविका मिशन',
     category: 'Women Empowerment',
     beneficiariesCount: 1765,
@@ -165,16 +134,76 @@ const INITIAL_INITIATIVES = [
     image: '/assets/init-women.jpg',
   },
   {
-    titleEn: 'Gram Samriddhi & Village Representative Network',
+    titleEn: 'Future Rural Development',
     titleHi: 'ग्राम समृद्धि एवं ग्राम प्रतिनिधि नेटवर्क',
     category: 'Rural Development',
     beneficiariesCount: 1245,
     districtsCovered: 18,
     leadName: 'Village Coordinator Desk',
     status: 'Active',
-    descriptionEn: 'Empowering village representatives to bring government schemes and training to doorstep.',
-    descriptionHi: 'ग्राम प्रतिनिधियों के माध्यम से सरकारी योजनाओं व प्रशिक्षण को हर गाँव तक पहुँचाना।',
+    descriptionEn: 'Empowering village representatives to bring education, schemes, and training to every doorstep.',
+    descriptionHi: 'ग्राम प्रतिनिधियों के माध्यम से सरकारी योजनाओं, शिक्षा व प्रशिक्षण को हर गाँव तक पहुँचाना।',
     image: '/assets/init-rural.jpg',
+  },
+  {
+    titleEn: 'Future Health Mission',
+    titleHi: 'भविष्य स्वास्थ्य एवं जनकल्याण मिशन',
+    category: 'Health',
+    beneficiariesCount: 1680,
+    districtsCovered: 10,
+    leadName: 'Health Outreach Cell',
+    status: 'Active',
+    descriptionEn: 'Preventive healthcare camps, maternal nutrition awareness, hygiene drives, and primary medical guidance.',
+    descriptionHi: 'निःशुल्क स्वास्थ्य जाँच शिविर, पोषण एवं स्वच्छता जागरूकता और प्राथमिक चिकित्सा मार्गदर्शन।',
+    image: '/assets/init-health.jpg',
+  },
+  {
+    titleEn: 'Future Legal Awareness Mission',
+    titleHi: 'नागरिक अधिकार एवं कानूनी जागरूकता अभियान',
+    category: 'Legal Awareness',
+    beneficiariesCount: 980,
+    districtsCovered: 8,
+    leadName: 'Legal Aid Cell',
+    status: 'Active',
+    descriptionEn: 'Legal literacy workshops on consumer rights, cyber safety, helpline 1930, and free legal aid.',
+    descriptionHi: 'उपभोक्ता संरक्षण, साइबर सुरक्षा, हेल्पलाइन 1930 और निःशुल्क विधिक सहायता जागरूकता शिविर।',
+    image: '/assets/init-legal.jpg',
+  },
+  {
+    titleEn: 'Government Scheme Sahayata Mission',
+    titleHi: 'सरकारी योजना सहायता अभियान',
+    category: 'Government Schemes',
+    beneficiariesCount: 2450,
+    districtsCovered: 15,
+    leadName: 'Yojana Help Desk',
+    status: 'Active',
+    descriptionEn: 'Helping citizens understand eligibility and documentation for Central & State welfare schemes.',
+    descriptionHi: 'केंद्र व राज्य सरकार की कल्याणकारी योजनाओं की पात्रता व आवेदन प्रक्रिया में प्रत्यक्ष सहयोग।',
+    image: '/assets/init-schemes.jpg',
+  },
+  {
+    titleEn: 'Future Entrepreneurship Mission',
+    titleHi: 'उद्यमिता एवं स्वरोजगार विकास पहल',
+    category: 'Entrepreneurship',
+    beneficiariesCount: 1120,
+    districtsCovered: 9,
+    leadName: 'MSME Enterprise Desk',
+    status: 'Active',
+    descriptionEn: 'Guided mentorship for small businesses, Mudra/Udyam linkage, and local micro-enterprises.',
+    descriptionHi: 'छोटे व्यवसाय, मुद्रा व उद्यम पंजीकरण और स्थानीय स्वरोजगार के लिए व्यावहारिक मार्गदर्शन।',
+    image: '/assets/init-enterprise.jpg',
+  },
+  {
+    titleEn: 'Future Youth Leadership Forum',
+    titleHi: 'युवा नेतृत्व एवं स्वयंसेवा अभियान',
+    category: 'Youth Leadership',
+    beneficiariesCount: 1540,
+    districtsCovered: 14,
+    leadName: 'Volunteer Cell',
+    status: 'Active',
+    descriptionEn: 'Developing youth community leaders, social volunteers, and Viksit Bharat 2047 changemakers.',
+    descriptionHi: 'युवा नेतृत्व क्षमता निर्माण, ग्राम-परिवार सर्वेक्षण एवं सामुदायिक विकास पहल।',
+    image: '/assets/init-youth.jpg',
   },
 ];
 
@@ -244,8 +273,8 @@ const INITIAL_MEDIA = [
     type: 'Press',
     category: 'Health',
     url: '/assets/init-health.jpg',
-    captionEn: 'Free health checkup and welfare camp coverage.',
-    captionHi: 'निःशुल्क स्वास्थ्य जाँच और जनकल्याण शिविर।',
+    captionEn: 'Free health checkup and welfare camp coverage in Chourai & Chhindwara.',
+    captionHi: 'चौरई एवं छिंदवाड़ा में निःशुल्क स्वास्थ्य जाँच और जनकल्याण शिविर की प्रेस रिपोर्ट।',
     featured: false,
   },
   {
@@ -258,13 +287,76 @@ const INITIAL_MEDIA = [
     captionHi: 'जिले के युवाओं के लिए व्यावहारिक तकनीकी कौशल लैब।',
     featured: false,
   },
+  {
+    titleEn: 'Future Forge Mission Vision Film — Empowering Villages',
+    titleHi: 'फ्यूचर फोर्ज मिशन वीडियो — गाँव-गाँव सशक्तिकरण',
+    type: 'Video',
+    category: 'Mission',
+    url: '/assets/campaign-skill.jpg',
+    captionEn: 'Documenting dropout re-entry, computer skill workshops, and regional employment stories.',
+    captionHi: 'छूटी पढ़ाई पुनः शुरू करने, कंप्यूटर कौशल और स्थानीय रोजगार कहानियों की झलक।',
+    featured: true,
+  },
+  {
+    titleEn: 'Chhindwara Rozgar Setu Press Briefing',
+    titleHi: 'छिंदवाड़ा रोज़गार सेतु अभियान समाचार कवरेज',
+    type: 'Press',
+    category: 'Employment',
+    url: '/assets/hero-employment.png',
+    captionEn: 'Local employers pledge 250+ entry-level apprenticeships through Future Forge Portal.',
+    captionHi: 'फ्यूचर फोर्ज पोर्टल के माध्यम से स्थानीय उद्यमियों द्वारा 250+ युवाओं को अवसर।',
+    featured: false,
+  },
+  {
+    titleEn: 'Legal Rights & Cyber Safety Awareness Camp Video',
+    titleHi: 'कानूनी अधिकार एवं साइबर सुरक्षा जागरूकता कार्यशाला',
+    type: 'Video',
+    category: 'Legal Awareness',
+    url: '/assets/init-legal.jpg',
+    captionEn: 'Highlights from citizen rights session covering Helpline 1930 and DLSA free legal aid.',
+    captionHi: 'हेल्पलाइन 1930 और निःशुल्क विधिक सहायता सत्र के मुख्य अंश।',
+    featured: false,
+  },
+  {
+    titleEn: 'Gram Samriddhi Field Volunteer Survey Team',
+    titleHi: 'ग्राम समृद्धि परिवार सर्वेक्षण दल',
+    type: 'Photo',
+    category: 'Rural Development',
+    url: '/assets/about-hero.jpg',
+    captionEn: 'Trained field volunteers conducting family needs assessments across ward clusters.',
+    captionHi: 'ग्राम एवं वार्ड स्तर पर परिवार कल्याण सर्वेक्षण करती स्वयंसेवक टीम।',
+    featured: false,
+  },
+];
+
+const INITIAL_UPDATES = [
+  {
+    subjectEn: 'New Employment Portal Job Drive & Resume Screening Open',
+    subjectHi: 'रोज़गार पोर्टल पर नया भर्ती अभियान एवं रिज्यूमे स्क्रीनिंग प्रारंभ',
+    messageEn: 'Job seekers across Chhindwara, Chourai, Jabalpur, and Lucknow can now upload resumes under Form 03 and apply directly.',
+    messageHi: 'छिंदवाड़ा, चौरई, जबलपुर व क्षेत्र के अभ्यर्थी अब फॉर्म 03 के माध्यम से अपना रिज्यूमे अपलोड कर सीधे आवेदन कर सकते हैं।',
+    audience: 'All Subscribers',
+    recipientCount: 1,
+    sentBy: 'Shri Hariom Verma',
+    status: 'Sent',
+  },
+  {
+    subjectEn: '16 New Guidance & Skill Development Articles Published in Hindi',
+    subjectHi: 'हिंदी भाषा में 16 नए करियर, कौशल एवं सरकारी योजना लेख प्रकाशित',
+    messageEn: 'Explore our updated 13-category Knowledge Blog covering scholarships, AI tools, Mudra self-employment, and legal awareness.',
+    messageHi: 'शिक्षा, छात्रवृत्ति, एआई कौशल, मुद्रा स्वरोजगार व कानूनी अधिकारों पर आधारित हमारे 13-श्रेणी ब्लॉग को पढ़ें।',
+    audience: 'Registered Members',
+    recipientCount: 1,
+    sentBy: 'Editorial Team',
+    status: 'Sent',
+  },
 ];
 
 let seedPromise = null;
 let seededConnId = null;
 
 /**
- * Idempotently ensure initial Super Admin account, global settings, and sample dashboard entities exist.
+ * Idempotently ensure initial Super Admin account, global settings, 13-category 16+ blogs, initiatives, media, and updates exist.
  */
 const ensureAdminSeedData = async (mongooseConnection) => {
   const connId = mongooseConnection?.id ?? 'default';
@@ -290,22 +382,98 @@ const ensureAdminSeedData = async (mongooseConnection) => {
     const existingSettings = await SiteSetting.findOne({ key: 'global' }).lean();
     if (!existingSettings) {
       await SiteSetting.create({ key: 'global' });
+    } else {
+      const missingUpdates = {};
+      const fillIfMissing = (field, defaultVal) => {
+        if (!existingSettings[field]) {
+          missingUpdates[field] = defaultVal;
+        }
+      };
+      fillIfMissing(
+        'founderDeskQuoteEn',
+        'Our mission is to empower every youth, every woman, and every village with education, skills, and opportunities toward a self-reliant India.'
+      );
+      fillIfMissing(
+        'founderDeskQuoteHi',
+        'हमारा उद्देश्य प्रत्येक युवा, महिला और गाँव को शिक्षा, कौशल और विकास के अवसरों से जोड़कर आत्मनिर्भर समाज का निर्माण करना है।'
+      );
+      fillIfMissing(
+        'seoTitle',
+        'Future Forge Foundation | Education, Skills, Employment & Rural Development'
+      );
+      fillIfMissing(
+        'seoDescription',
+        'Future Forge Foundation, an initiative by Shri Hariom Verma, empowers youth and women through education, skill development, employment opportunities, entrepreneurship and rural development.'
+      );
+      fillIfMissing(
+        'seoKeywords',
+        'Future Forge Foundation, Hariom Verma, Youth Empowerment, Rural Development, Skill Development, Employment Opportunities, Career Guidance, Women Empowerment, Digital Education, Viksit Bharat 2047'
+      );
+      fillIfMissing('siteUrl', 'https://www.futureforge.in');
+      fillIfMissing('ogImage', '/assets/hero-youth.png');
+      fillIfMissing('youtubeUrl', 'https://www.youtube.com');
+      fillIfMissing('facebookUrl', 'https://www.facebook.com');
+      fillIfMissing('instagramUrl', 'https://www.instagram.com');
+      fillIfMissing('linkedinUrl', 'https://www.linkedin.com');
+      fillIfMissing('twitterUrl', 'https://x.com');
+      if (Object.keys(missingUpdates).length > 0) {
+        await SiteSetting.updateOne({ _id: existingSettings._id }, { $set: missingUpdates });
+      }
     }
 
     if ((await JobListing.countDocuments()) === 0) {
       await JobListing.insertMany(INITIAL_JOBS);
     }
-    if ((await BlogPost.countDocuments()) === 0) {
-      await BlogPost.insertMany(INITIAL_BLOGS);
+
+    const blogCount = await BlogPost.countDocuments();
+    if (blogCount < 16) {
+      await BlogPost.bulkWrite(
+        INITIAL_BLOGS_FULL.map((doc) => ({
+          updateOne: {
+            filter: { slug: doc.slug },
+            update: { $setOnInsert: { ...doc, status: 'Published' } },
+            upsert: true,
+          },
+        }))
+      );
     }
-    if ((await Initiative.countDocuments()) === 0) {
+
+    const initCount = await Initiative.countDocuments();
+    if (initCount === 0) {
       await Initiative.insertMany(INITIAL_INITIATIVES);
+    } else if (initCount <= 4) {
+      await Initiative.bulkWrite(
+        INITIAL_INITIATIVES.map((doc) => ({
+          updateOne: {
+            filter: { titleEn: doc.titleEn },
+            update: { $setOnInsert: doc },
+            upsert: true,
+          },
+        }))
+      );
     }
+
     if ((await EventItem.countDocuments()) === 0) {
       await EventItem.insertMany(INITIAL_EVENTS);
     }
-    if ((await MediaItem.countDocuments()) === 0) {
+
+    const mediaCount = await MediaItem.countDocuments();
+    if (mediaCount === 0) {
       await MediaItem.insertMany(INITIAL_MEDIA);
+    } else if (mediaCount <= 4) {
+      await MediaItem.bulkWrite(
+        INITIAL_MEDIA.map((doc) => ({
+          updateOne: {
+            filter: { titleEn: doc.titleEn },
+            update: { $setOnInsert: doc },
+            upsert: true,
+          },
+        }))
+      );
+    }
+
+    if ((await UpdateBroadcast.countDocuments()) === 0) {
+      await UpdateBroadcast.insertMany(INITIAL_UPDATES);
     }
 
     seededConnId = connId;

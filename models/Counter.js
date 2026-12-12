@@ -26,4 +26,20 @@ counterSchema.statics.getNextVolunteerId = function getNextVolunteerId() {
   return getNextSequenceId(this, 'volunteer_reg', 'FFF-VOL');
 };
 
+counterSchema.statics.getNextContactId = function getNextContactId() {
+  return getNextSequenceId(this, 'contact_inq', 'FFF-CNT');
+};
+
+counterSchema.statics.getNextSupportId = function getNextSupportId() {
+  return getNextSequenceId(this, 'support_plg', 'FFF-SUP');
+};
+
+counterSchema.statics.getNextVacancyId = function getNextVacancyId() {
+  return getNextSequenceId(this, 'job_vacancy', 'FFF-JOB');
+};
+
+counterSchema.statics.getNextBlogSubmissionId = function getNextBlogSubmissionId() {
+  return getNextSequenceId(this, 'blog_sub', 'FFF-BLG');
+};
+
 module.exports = mongoose.model('Counter', counterSchema);
